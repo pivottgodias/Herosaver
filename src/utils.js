@@ -1,4 +1,4 @@
-import { MeshBasicMaterial, Group, Mesh, Matrix4, Vector3 } from 'three'
+import { MeshBasicMaterial, Group, Mesh, Matrix4, Vector3, BufferGeometry, BufferAttribute } from 'three'
 import { LoopSubdivision } from 'three-subdivide/src/index.js'
 
 // Loop subdivision iterations above this freeze a tab on a real character mesh.
@@ -68,10 +68,132 @@ export function resolveSubdivisions (value) {
 }
 
 export function triangleCount (geometry) {
-  const position = geometry.getAttribute && geometry.getAttribute('position')
+  if (!geometry) return 0
+  const position = (geometry.attributes && geometry.attributes.position) ||
+    (typeof geometry.getAttribute === 'function' ? geometry.getAttribute('position') : null)
   if (!position) return 0
-  if (geometry.index) return geometry.index.count / 3
-  return position.count / 3
+  if (geometry.index && typeof geometry.index.count === 'number') return geometry.index.count / 3
+  if (typeof position.count === 'number') return position.count / 3
+  if (position.array && position.itemSize) return position.array.length / position.itemSize / 3
+  return 0
+}
+
+// Hero Forge's renderkit ships its own Three.js. MixerBufferGeometry / MixerMesh /
+// MixerSkeleton do not implement applyMatrix4, setAttribute, or getX. Copy the raw
+// buffers into objects created by the Three.js bundled with this script.
+function typedArrayConstructor (array) {
+  if (array && typeof array.constructor === 'function' && array.constructor.BYTES_PER_ELEMENT) {
+    return array.constructor
+  }
+  return Float32Array
+}
+
+function adoptAttribute (attr) {
+  if (!attr || !attr.itemSize) return null
+  const itemSize = attr.itemSize | 0
+  const interleaved = !!(attr.data && attr.data.array && attr.data.stride)
+  const sourceArray = interleaved ? attr.data.array : attr.array
+  if (!sourceArray) return null
+
+  let count = typeof attr.count === 'number' ? attr.count : 0
+  if (!count) {
+    count = interleaved
+      ? Math.floor(sourceArray.length / attr.data.stride)
+      : Math.floor(sourceArray.length / itemSize)
+  }
+  if (!count || itemSize < 1) return null
+
+  const copy = new (typedArrayConstructor(sourceArray))(count * itemSize)
+  if (interleaved) {
+    const stride = attr.data.stride
+    const offset = attr.offset || 0
+    for (let i = 0; i < count; i++) {
+      for (let k = 0; k < itemSize; k++) {
+        copy[i * itemSize + k] = sourceArray[i * stride + offset + k]
+      }
+    }
+  } else if (sourceArray.length === copy.length && typeof copy.set === 'function') {
+    copy.set(sourceArray)
+  } else {
+    const needed = Math.min(copy.length, sourceArray.length)
+    for (let i = 0; i < needed; i++) copy[i] = sourceArray[i]
+  }
+  return new BufferAttribute(copy, itemSize, !!attr.normalized)
+}
+
+function matrixElements (matrix) {
+  if (!matrix) return null
+  if (matrix.elements && matrix.elements.length >= 16) return matrix.elements
+  if (typeof matrix.length === 'number' && matrix.length >= 16) return matrix
+  return null
+}
+
+function adoptMatrix (matrix) {
+  const out = new Matrix4()
+  const elements = matrixElements(matrix)
+  if (elements) out.fromArray(elements)
+  return out
+}
+
+function stringList (value) {
+  if (!value || typeof value === 'string' || typeof value === 'number' || typeof value.length !== 'number') return null
+  const out = []
+  for (let i = 0; i < value.length; i++) {
+    if (typeof value[i] === 'string') out.push(value[i])
+  }
+  return out.length ? out : null
+}
+
+function adoptGeometry (foreign) {
+  const geometry = new BufferGeometry()
+  const attributes = foreign.attributes || {}
+  const names = Object.keys(attributes)
+  for (let i = 0; i < names.length; i++) {
+    if (names[i] === 'normal' || names[i] === 'tangent') continue
+    const adopted = adoptAttribute(attributes[names[i]])
+    if (adopted) geometry.setAttribute(names[i], adopted)
+  }
+
+  const index = foreign.index
+  if (index && index.array) {
+    const adoptedIndex = adoptAttribute(index.itemSize ? index : {
+      array: index.array,
+      itemSize: 1,
+      count: index.count || index.array.length,
+      normalized: false
+    })
+    if (adoptedIndex) geometry.setIndex(adoptedIndex)
+  }
+
+  const morphAttributes = foreign.morphAttributes || {}
+  const morphNames = Object.keys(morphAttributes)
+  for (let i = 0; i < morphNames.length; i++) {
+    const list = morphAttributes[morphNames[i]]
+    if (!list || !list.length) continue
+    const adopted = []
+    for (let j = 0; j < list.length; j++) {
+      const attr = adoptAttribute(list[j])
+      if (attr) adopted.push(attr)
+    }
+    if (adopted.length) geometry.morphAttributes[morphNames[i]] = adopted
+  }
+
+  if (foreign.morphTargetDictionary && typeof foreign.morphTargetDictionary === 'object') {
+    geometry.morphTargetDictionary = { ...foreign.morphTargetDictionary }
+  }
+  const skinIndexNames = stringList(foreign.skinIndexNames)
+  const skinWeightNames = stringList(foreign.skinWeightNames)
+  if (skinIndexNames) geometry.skinIndexNames = skinIndexNames
+  if (skinWeightNames) geometry.skinWeightNames = skinWeightNames
+  return geometry
+}
+
+function hasPositionData (geometry) {
+  if (!geometry || geometry.isBufferGeometry === false) return false
+  const position = geometry.attributes && geometry.attributes.position
+  if (!position) return false
+  if (position.array && position.array.length) return true
+  return !!(position.data && position.data.array && position.data.array.length)
 }
 
 export function subdivide (geometry, subdivisions) {
@@ -113,11 +235,10 @@ function mirror (geometry) {
 // always done). Influences live on the mesh; a geometry-level copy is ignored.
 function bakeMorphTargets (mesh, geometry) {
   const influences = mesh.morphTargetInfluences
-  const source = mesh.geometry
-  const morphPositions = source.morphAttributes && source.morphAttributes.position
+  const morphPositions = geometry.morphAttributes && geometry.morphAttributes.position
   if (!influences || !morphPositions || morphPositions.length === 0) return
 
-  const dictionary = mesh.morphTargetDictionary || source.morphTargetDictionary || {}
+  const dictionary = mesh.morphTargetDictionary || geometry.morphTargetDictionary || {}
   const position = geometry.attributes.position
 
   for (let i = 0; i < position.count; i++) {
@@ -142,10 +263,10 @@ function bakeMorphTargets (mesh, geometry) {
 // list, or a numeric 0 means "not this path" — the old `=== 0` check never
 // matched an array and an empty array zeroed every vertex.
 function legacySkinSets (geometry) {
-  const names = geometry.skinIndexNames
-  if (!Array.isArray(names) || names.length === 0) return null
-  const weightNames = geometry.skinWeightNames
-  if (!Array.isArray(weightNames) || weightNames.length < names.length) {
+  const names = stringList(geometry.skinIndexNames)
+  if (!names) return null
+  const weightNames = stringList(geometry.skinWeightNames)
+  if (!weightNames || weightNames.length < names.length) {
     console.warn('Herosaver: geometry.skinIndexNames is set without matching skinWeightNames; skipping custom skinning.')
     return null
   }
@@ -154,14 +275,26 @@ function legacySkinSets (geometry) {
 
 function bakeWeightedSkin (mesh, geometry, sets, useBindMatrix) {
   const skeleton = mesh.skeleton
-  if (!skeleton || !skeleton.bones || !skeleton.boneInverses) {
+  const bones = skeleton && skeleton.bones
+  const inverses = skeleton && skeleton.boneInverses
+  if (!bones || !bones.length || !inverses) {
     console.warn('Herosaver: skinned mesh is missing a skeleton; using its world matrix.', mesh.name || mesh)
-    geometry.applyMatrix4(mesh.matrixWorld)
+    geometry.applyMatrix4(adoptMatrix(mesh.matrixWorld))
     return
   }
 
-  const bindMatrix = useBindMatrix && mesh.bindMatrix ? mesh.bindMatrix : _identity
-  const bindInverse = useBindMatrix && mesh.bindMatrixInverse ? mesh.bindMatrixInverse : _identity
+  const boneMatrices = new Array(bones.length)
+  const inverseMatrices = new Array(inverses.length)
+  for (let b = 0; b < bones.length; b++) {
+    boneMatrices[b] = bones[b] && matrixElements(bones[b].matrixWorld) ? adoptMatrix(bones[b].matrixWorld) : null
+  }
+  for (let b = 0; b < inverses.length; b++) {
+    inverseMatrices[b] = matrixElements(inverses[b]) ? adoptMatrix(inverses[b]) : null
+  }
+
+  const bindMatrix = useBindMatrix ? adoptMatrix(mesh.bindMatrix) : _identity
+  const bindInverse = useBindMatrix ? adoptMatrix(mesh.bindMatrixInverse) : _identity
+  const worldMatrix = adoptMatrix(mesh.matrixWorld)
   const position = geometry.attributes.position
 
   for (let i = 0; i < position.count; i++) {
@@ -175,8 +308,8 @@ function bakeWeightedSkin (mesh, geometry, sets, useBindMatrix) {
         console.warn('Herosaver: skinning attribute name is not a string; skipping that set.', set.index)
         continue
       }
-      const indices = mesh.geometry.getAttribute(set.index)
-      const weights = mesh.geometry.getAttribute(set.weight)
+      const indices = geometry.getAttribute(set.index)
+      const weights = geometry.getAttribute(set.weight)
       if (!indices || !weights) {
         console.warn(`Herosaver: missing skinning attribute "${set.index}" or "${set.weight}".`)
         continue
@@ -185,11 +318,11 @@ function bakeWeightedSkin (mesh, geometry, sets, useBindMatrix) {
       for (let k = 0; k < limit; k++) {
         const weight = weights.getComponent(i, k)
         if (!weight) continue
-        const boneIndex = indices.getComponent(i, k)
-        const bone = skeleton.bones[boneIndex]
-        const inverse = skeleton.boneInverses[boneIndex]
-        if (!bone || !inverse) continue
-        _boneMatrix.multiplyMatrices(bone.matrixWorld, inverse)
+        const boneIndex = indices.getComponent(i, k) | 0
+        const boneMatrix = boneMatrices[boneIndex]
+        const inverseMatrix = inverseMatrices[boneIndex]
+        if (!boneMatrix || !inverseMatrix) continue
+        _boneMatrix.multiplyMatrices(boneMatrix, inverseMatrix)
         _temp.copy(_base).applyMatrix4(_boneMatrix)
         _skinned.addScaledVector(_temp, weight)
         totalWeight += weight
@@ -197,7 +330,7 @@ function bakeWeightedSkin (mesh, geometry, sets, useBindMatrix) {
     }
 
     if (totalWeight === 0) {
-      _vertex.fromBufferAttribute(position, i).applyMatrix4(mesh.matrixWorld)
+      _vertex.fromBufferAttribute(position, i).applyMatrix4(worldMatrix)
     } else {
       _vertex.copy(_skinned).applyMatrix4(bindInverse)
     }
@@ -207,21 +340,18 @@ function bakeWeightedSkin (mesh, geometry, sets, useBindMatrix) {
 }
 
 function bakeMesh (mesh) {
-  const geometry = mesh.geometry.clone()
+  const geometry = adoptGeometry(mesh.geometry)
   bakeMorphTargets(mesh, geometry)
 
-  const legacy = legacySkinSets(mesh.geometry)
+  const legacy = legacySkinSets(geometry)
+  const skinIndex = geometry.getAttribute('skinIndex')
+  const skinWeight = geometry.getAttribute('skinWeight')
   if (legacy) {
     bakeWeightedSkin(mesh, geometry, legacy, false)
-  } else if (
-    mesh.isSkinnedMesh &&
-    mesh.skeleton &&
-    mesh.geometry.getAttribute('skinIndex') &&
-    mesh.geometry.getAttribute('skinWeight')
-  ) {
+  } else if (mesh.skeleton && skinIndex && skinWeight) {
     bakeWeightedSkin(mesh, geometry, [{ index: 'skinIndex', weight: 'skinWeight' }], true)
   } else {
-    geometry.applyMatrix4(mesh.matrixWorld)
+    geometry.applyMatrix4(adoptMatrix(mesh.matrixWorld))
   }
 
   geometry.applyMatrix4(EXPORT_ORIENTATION)
@@ -247,20 +377,22 @@ export function process (object3d, smooth, mirroredPose) {
     throw new Error('Herosaver: the character object is not a THREE.Object3D.')
   }
 
-  object3d.updateMatrixWorld(true)
+  if (typeof object3d.updateMatrixWorld === 'function') {
+    try {
+      object3d.updateMatrixWorld(true)
+    } catch (error) {
+      console.warn('Herosaver: could not refresh world matrices on the host character.', error)
+    }
+  }
   const level = resolveSubdivisions(smooth)
   const material = new MeshBasicMaterial()
   const group = new Group()
   group.name = 'herosaver'
 
   object3d.traverseVisible(mesh => {
-    if (!mesh.isMesh) return
-    if (!mesh.geometry || mesh.geometry.isBufferGeometry !== true) {
+    if (!mesh || !mesh.isMesh) return
+    if (!hasPositionData(mesh.geometry)) {
       console.warn('Herosaver: skipping unsupported geometry on mesh', mesh.name || mesh.type || mesh)
-      return
-    }
-    if (typeof mesh.geometry.getAttribute !== 'function' || !mesh.geometry.getAttribute('position')) {
-      console.warn('Herosaver: skipping mesh without positions', mesh.name || mesh.type || mesh)
       return
     }
 

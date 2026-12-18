@@ -246,10 +246,7 @@ describe('mesh baking', () => {
     window.saveObj()
     const vertices = objVertices(await lastText())
     vertices.forEach((vertex, index) => expectVec(vertex, expected[index]))
-    const names = spy.mock.calls.map(call => call[0])
-    expect(names).toContain('skinIndex')
-    expect(names).toContain('skinWeight')
-    expect(names.some(name => Array.isArray(name))).toBe(false)
+    expect(spy.mock.calls.some(call => Array.isArray(call[0]))).toBe(false)
   })
 
   it('does not zero vertices when skinIndexNames is empty or 0', async () => {
@@ -412,5 +409,241 @@ describe('file exporters', () => {
     expect(parsed.asset.version).toBe('2.0')
     expect(file.meshes.length).toBeGreaterThanOrEqual(3)
     expect(downloadName).toBe('Mixed.gltf')
+  })
+})
+
+describe('Hero Forge renderkit geometries', () => {
+  const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+  const TRANSLATE_X = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1]
+  const TRANSLATE_Y2 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 2, 0, 1]
+
+  function forbid (label) {
+    return () => {
+      throw new Error(`host ${label} should not be called`)
+    }
+  }
+
+  function hostAttribute (array, itemSize) {
+    return {
+      array,
+      itemSize,
+      normalized: false,
+      count: array.length / itemSize,
+      getX: forbid('attribute.getX'),
+      getY: forbid('attribute.getY'),
+      getZ: forbid('attribute.getZ'),
+      getW: forbid('attribute.getW'),
+      getComponent: forbid('attribute.getComponent'),
+      setXYZ: forbid('attribute.setXYZ'),
+      applyMatrix4: forbid('attribute.applyMatrix4')
+    }
+  }
+
+  function hostMatrix (elements) {
+    return {
+      elements: Float32Array.from(elements),
+      applyMatrix4: forbid('matrix.applyMatrix4'),
+      multiply: forbid('matrix.multiply'),
+      multiplyMatrices: forbid('matrix.multiplyMatrices'),
+      clone: forbid('matrix.clone'),
+      invert: forbid('matrix.invert')
+    }
+  }
+
+  function hostGeometry (attributes, extras = {}) {
+    return {
+      type: 'MixerBufferGeometry',
+      isBufferGeometry: true,
+      attributes,
+      morphAttributes: extras.morphAttributes || {},
+      morphTargetDictionary: extras.morphTargetDictionary,
+      index: extras.index || null,
+      skinIndexNames: extras.skinIndexNames,
+      skinWeightNames: extras.skinWeightNames,
+      applyMatrix4: forbid('geometry.applyMatrix4'),
+      applyMatrix: forbid('geometry.applyMatrix'),
+      clone: forbid('geometry.clone'),
+      setAttribute: forbid('geometry.setAttribute'),
+      addAttribute: forbid('geometry.addAttribute'),
+      getAttribute: forbid('geometry.getAttribute'),
+      deleteAttribute: forbid('geometry.deleteAttribute'),
+      computeVertexNormals: forbid('geometry.computeVertexNormals'),
+      toNonIndexed: forbid('geometry.toNonIndexed')
+    }
+  }
+
+  function hostNode (props = {}) {
+    const node = {
+      visible: true,
+      children: [],
+      name: '',
+      type: 'Object3D',
+      isMesh: false,
+      matrixWorld: hostMatrix(IDENTITY),
+      ...props
+    }
+    node.traverseVisible = function (callback) {
+      if (this.visible === false) return
+      callback(this)
+      for (let i = 0; i < this.children.length; i++) this.children[i].traverseVisible(callback)
+    }
+    return node
+  }
+
+  function snapshot (array) {
+    return Array.from(array)
+  }
+
+  it('exports every format from MixerBufferGeometry without calling host Three.js methods', async () => {
+    const bodyPositions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])
+    const body = hostNode({
+      name: 'body',
+      type: 'MixerMesh',
+      isMesh: true,
+      matrixWorld: hostMatrix(TRANSLATE_X),
+      geometry: hostGeometry({
+        position: hostAttribute(bodyPositions, 3)
+      }, {
+        index: hostAttribute(new Uint16Array([0, 1, 2]), 1)
+      })
+    })
+
+    const skinPositions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])
+    const skin = hostNode({
+      name: 'skin',
+      type: 'MixerMesh',
+      isMesh: true,
+      isSkinnedMesh: false,
+      matrixWorld: hostMatrix(IDENTITY),
+      bindMatrix: hostMatrix(IDENTITY),
+      bindMatrixInverse: hostMatrix(IDENTITY),
+      skeleton: {
+        type: 'MixerSkeleton',
+        bones: [{ name: 'root', matrixWorld: hostMatrix(TRANSLATE_Y2) }],
+        boneInverses: [hostMatrix(IDENTITY)]
+      },
+      geometry: hostGeometry({
+        position: hostAttribute(skinPositions, 3),
+        skinIndex: hostAttribute(new Uint16Array([
+          0, 0, 0, 0,
+          0, 0, 0, 0,
+          0, 0, 0, 0
+        ]), 4),
+        skinWeight: hostAttribute(new Float32Array([
+          1, 0, 0, 0,
+          1, 0, 0, 0,
+          1, 0, 0, 0
+        ]), 4)
+      }, {
+        skinIndexNames: ['skinIndex'],
+        skinWeightNames: ['skinWeight']
+      })
+    })
+
+    const morphPositions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])
+    const hideDeltas = new Float32Array([0, 5, 0, 0, 5, 0, 0, 5, 0])
+    const bulgeDeltas = new Float32Array([0, 0, 0, 0, 0, 0, 0, 1, 0])
+    const morphed = hostNode({
+      name: 'morphed',
+      type: 'MixerMesh',
+      isMesh: true,
+      matrixWorld: hostMatrix(IDENTITY),
+      morphTargetInfluences: [1, 1],
+      morphTargetDictionary: { hide: 0, bulge: 1 },
+      geometry: hostGeometry({
+        position: hostAttribute(morphPositions, 3)
+      }, {
+        morphAttributes: {
+          position: [
+            hostAttribute(hideDeltas, 3),
+            hostAttribute(bulgeDeltas, 3)
+          ]
+        }
+      })
+    })
+
+    const broken = hostNode({
+      name: 'legacyGeometry',
+      type: 'MixerMesh',
+      isMesh: true,
+      geometry: {
+        type: 'Geometry',
+        isBufferGeometry: false,
+        applyMatrix4: forbid('legacy.applyMatrix4')
+      }
+    })
+
+    const character = hostNode({
+      name: 'character',
+      data: { mirroredPose: false, meta: { character_name: 'Forge' } }
+    })
+    character.children.push(body, skin, morphed, broken)
+    window.CK = {
+      character,
+      MixerMesh: function MixerMesh () {},
+      MixerBufferGeometry: function MixerBufferGeometry () {},
+      MixerSkeleton: function MixerSkeleton () {},
+      data: { getJson: () => ({ source: 'renderkit' }) }
+    }
+
+    const untouched = [
+      snapshot(bodyPositions),
+      snapshot(skinPositions),
+      snapshot(morphPositions),
+      snapshot(body.matrixWorld.elements),
+      snapshot(skin.skeleton.bones[0].matrixWorld.elements),
+      snapshot(skin.skeleton.boneInverses[0].elements)
+    ]
+
+    window.saveObj()
+    const objects = objByName(await lastText())
+    const moved = [
+      new THREE.Vector3(1, 0, 0),
+      new THREE.Vector3(2, 0, 0),
+      new THREE.Vector3(1, 1, 0)
+    ].map(vertex => vertex.applyMatrix4(EXPORT_ORIENTATION))
+    objects.body.forEach((vertex, index) => expectVec(vertex, moved[index]))
+    expectVec(objects.skin[0], new THREE.Vector3(0, 2, 0).applyMatrix4(EXPORT_ORIENTATION))
+    const morphedExpected = [
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(1, 0, 0),
+      new THREE.Vector3(0, 2, 0)
+    ].map(vertex => vertex.applyMatrix4(EXPORT_ORIENTATION))
+    objects.morphed.forEach((vertex, index) => expectVec(vertex, morphedExpected[index]))
+    expect(objects.legacyGeometry).toBeUndefined()
+
+    window.saveStl(1)
+    expect(await lastText()).toContain('solid exported')
+    expect(downloadName).toBe('Forge.stl')
+
+    character.data.mirroredPose = true
+    window.saveObj()
+    const mirrored = objByName(await lastText())
+    expectVec(mirrored.body[0], moved[2])
+    expectVec(mirrored.body[1], moved[1])
+    expectVec(mirrored.body[2], moved[0])
+    character.data.mirroredPose = false
+
+    window.saveJson()
+    expect(JSON.parse(await lastText())).toEqual({ source: 'renderkit' })
+
+    const glb = await window.saveGlb()
+    const bytes = await lastBytes()
+    expect(glb).toBeInstanceOf(ArrayBuffer)
+    expect(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3])).toBe('glTF')
+    expect(downloadName).toBe('Forge.glb')
+
+    const gltf = await window.saveGltf(1)
+    const parsed = typeof gltf === 'string' ? JSON.parse(gltf) : gltf
+    expect(parsed.asset.version).toBe('2.0')
+    expect(parsed.meshes.length).toBeGreaterThanOrEqual(3)
+    expect(downloadName).toBe('Forge.gltf')
+
+    expect(snapshot(bodyPositions)).toEqual(untouched[0])
+    expect(snapshot(skinPositions)).toEqual(untouched[1])
+    expect(snapshot(morphPositions)).toEqual(untouched[2])
+    expect(snapshot(body.matrixWorld.elements)).toEqual(untouched[3])
+    expect(snapshot(skin.skeleton.bones[0].matrixWorld.elements)).toEqual(untouched[4])
+    expect(snapshot(skin.skeleton.boneInverses[0].elements)).toEqual(untouched[5])
   })
 })
