@@ -102,8 +102,112 @@ function packedSkinMesh () {
   mesh.bind(skeleton)
   boneA.position.set(0, 2, 0)
   mesh.updateMatrixWorld(true)
+  const refresh = skeleton.update.bind(skeleton)
+  skeleton.update = () => {
+    refresh()
+    skeleton.boneMatrices = rowMajorBoneMatrices(skeleton)
+  }
   skeleton.update()
   return mesh
+}
+
+function rowMajorBoneMatrices (skeleton) {
+  const out = new Float32Array(skeleton.bones.length * 16)
+  for (let i = 0; i < skeleton.bones.length; i++) {
+    const matrix = new THREE.Matrix4().multiplyMatrices(skeleton.bones[i].matrixWorld, skeleton.boneInverses[i])
+    const e = matrix.elements
+    const o = i * 16
+    out[o] = e[0]; out[o + 1] = e[4]; out[o + 2] = e[8]; out[o + 3] = e[12]
+    out[o + 4] = e[1]; out[o + 5] = e[5]; out[o + 6] = e[9]; out[o + 7] = e[13]
+    out[o + 8] = e[2]; out[o + 9] = e[6]; out[o + 10] = e[10]; out[o + 11] = e[14]
+    out[o + 15] = 1
+  }
+  return out
+}
+
+function readBinaryFbx (bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const magic = new TextDecoder().decode(bytes.subarray(0, 21))
+  expect(magic).toBe('Kaydara FBX Binary  \u0000')
+  expect(bytes[21]).toBe(0x1a)
+  expect(bytes[22]).toBe(0)
+  expect(view.getUint32(23, true)).toBe(7400)
+
+  function readProp (offset) {
+    const type = String.fromCharCode(bytes[offset])
+    offset += 1
+    if (type === 'I') return { value: view.getInt32(offset, true), offset: offset + 4 }
+    if (type === 'L') return { value: view.getBigInt64(offset, true), offset: offset + 8 }
+    if (type === 'D') return { value: view.getFloat64(offset, true), offset: offset + 8 }
+    if (type === 'S' || type === 'R') {
+      const length = view.getUint32(offset, true)
+      const start = offset + 4
+      return { value: bytes.subarray(start, start + length), offset: start + length, raw: type === 'R' }
+    }
+    if (type === 'd' || type === 'i') {
+      const count = view.getUint32(offset, true)
+      const encoding = view.getUint32(offset + 4, true)
+      const byteLength = view.getUint32(offset + 8, true)
+      expect(encoding).toBe(0)
+      const start = offset + 12
+      const slice = bytes.slice(start, start + byteLength)
+      const values = type === 'd'
+        ? Array.from(new Float64Array(slice.buffer, slice.byteOffset, count))
+        : Array.from(new Int32Array(slice.buffer, slice.byteOffset, count))
+      return { value: values, offset: start + byteLength }
+    }
+    throw new Error('unknown FBX property ' + type)
+  }
+
+  function readNode (offset) {
+    const end = view.getUint32(offset, true)
+    if (end === 0) return { node: null, offset: offset + 13 }
+    const propCount = view.getUint32(offset + 4, true)
+    const propLength = view.getUint32(offset + 8, true)
+    const nameLength = bytes[offset + 12]
+    const name = new TextDecoder().decode(bytes.subarray(offset + 13, offset + 13 + nameLength))
+    let cursor = offset + 13 + nameLength
+    const propsStart = cursor
+    const props = []
+    for (let i = 0; i < propCount; i++) {
+      const prop = readProp(cursor)
+      props.push(prop.value)
+      cursor = prop.offset
+    }
+    expect(cursor - propsStart).toBe(propLength)
+    const children = []
+    if (cursor < end) {
+      while (cursor < end) {
+        const child = readNode(cursor)
+        cursor = child.offset
+        if (!child.node) break
+        children.push(child.node)
+      }
+    }
+    expect(cursor).toBe(end)
+    return { node: { name, props, children }, offset: end }
+  }
+
+  const nodes = []
+  let cursor = 27
+  while (cursor < bytes.length) {
+    const item = readNode(cursor)
+    cursor = item.offset
+    if (!item.node) break
+    nodes.push(item.node)
+  }
+  expect(Array.from(bytes.subarray(bytes.length - 16))).toEqual([0xf8, 0x5a, 0x8c, 0x6a, 0xde, 0xf5, 0xd9, 0x7e, 0xec, 0xe9, 0x0c, 0xe3, 0x75, 0x8f, 0x29, 0x0b])
+  expect(view.getUint32(bytes.length - 16 - 120 - 4, true)).toBe(7400)
+  return nodes
+}
+
+function findNode (nodes, name) {
+  for (const item of nodes) {
+    if (item.name === name) return item
+    const nested = findNode(item.children || [], name)
+    if (nested) return nested
+  }
+  return null
 }
 
 beforeEach(() => {
@@ -143,6 +247,30 @@ describe('Hero Forge pose baking', () => {
     // Morph lifts the first vertex to y=1, then the bone adds y=2.
     expectVec(face[0], new THREE.Vector3(0, 3, 0).applyMatrix4(EXPORT_ORIENTATION))
     expectVec(face[1], new THREE.Vector3(1, 2, 0).applyMatrix4(EXPORT_ORIENTATION))
+  })
+
+  it('reads Hero Forge row-major bone matrices and morphPacked deltas', async () => {
+    const mesh = packedSkinMesh()
+    mesh.geometry.deleteAttribute('skin0')
+    mesh.geometry.setAttribute('skin0', new THREE.Float32BufferAttribute([
+      0, 1, 1, 0,
+      0, 1, 1, 0,
+      0, 1, 1, 0
+    ], 4))
+    mesh.geometry.setAttribute('morphPacked0', new THREE.Float32BufferAttribute([
+      0, 1, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0
+    ], 4))
+    mesh.morphTargetInfluences = [1]
+    // Column-major fromArray would read ty from index 13, which is 0 in this packing.
+    expect(mesh.skeleton.boneMatrices[7]).toBeCloseTo(2)
+    expect(mesh.skeleton.boneMatrices[13]).toBe(0)
+    character([mesh])
+
+    window.saveObj()
+    const face = objByName(await lastText()).face
+    expectVec(face[0], new THREE.Vector3(0, 3, 0).applyMatrix4(EXPORT_ORIENTATION))
   })
 
   it('keeps a bone-parented eye aligned with the posed skinned face', async () => {
@@ -248,14 +376,19 @@ describe('textures and FBX', () => {
 
     const fbx = window.saveFbx('Painted')
     expect(downloadName).toBe('Painted.fbx')
-    expect(fbx).toContain('Vertices:')
-    expect(fbx).toContain('LayerElementUV:')
-    expect(fbx).toContain('Material:')
-    expect(fbx).toContain('Content:')
-    const content = fbx.match(/Content: , "([^"]+)"/)
-    expect(content).toBeTruthy()
-    const embedded = Uint8Array.from(atob(content[1]), char => char.charCodeAt(0))
-    expect(Array.from(embedded.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47])
+    expect(fbx).toBeInstanceOf(Uint8Array)
+    const nodes = readBinaryFbx(fbx)
+    const geometry = findNode(nodes, 'Geometry')
+    const vertices = findNode(geometry.children, 'Vertices').props[0]
+    const polygons = findNode(geometry.children, 'PolygonVertexIndex').props[0]
+    const uvs = findNode(geometry.children, 'UV').props[0]
+    expect(vertices.length).toBe(9)
+    expect(polygons[polygons.length - 1]).toBeLessThan(0)
+    expect(uvs.length).toBe(6)
+    expect(findNode(nodes, 'Material')).toBeTruthy()
+    const content = findNode(nodes, 'Content').props[0]
+    expect(Array.from(content.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47])
+    expect(findNode(nodes, 'Connections').children.some(item => item.props[0] && new TextDecoder().decode(item.props[0]) === 'OP')).toBe(true)
   })
 
   it('reads a GPU-only atlas back through the renderer', async () => {
@@ -277,11 +410,9 @@ describe('textures and FBX', () => {
     window.CK.ColorBake = { targetsRGBA: [target] }
 
     const fbx = window.saveFbx()
-    const content = fbx.match(/Content: , "([^"]+)"/)
-    expect(content).toBeTruthy()
-    const embedded = Uint8Array.from(atob(content[1]), char => char.charCodeAt(0))
-    expect(embedded[0]).toBe(0x89)
-    expect(embedded[1]).toBe(0x50)
+    const content = findNode(readBinaryFbx(fbx), 'Content').props[0]
+    expect(content[0]).toBe(0x89)
+    expect(content[1]).toBe(0x50)
 
     const glb = await window.saveGlb()
     expect(glb.byteLength).toBeGreaterThan(100)

@@ -247,6 +247,11 @@ function morphPositionList (geometry) {
   for (let i = 0; geometry.getAttribute('morphTarget' + i); i++) {
     listed.push(geometry.getAttribute('morphTarget' + i))
   }
+  if (listed.length) return listed
+  // The live vertex shader adds morphPackedN.xyz * morphTargetInfluences[N].
+  for (let i = 0; geometry.getAttribute('morphPacked' + i); i++) {
+    listed.push(geometry.getAttribute('morphPacked' + i))
+  }
   return listed
 }
 
@@ -378,23 +383,43 @@ function packedSkinNames (geometry) {
   return names.length ? names : null
 }
 
-function copyBoneMatrices (skeleton) {
-  const source = skeleton && skeleton.boneMatrices
+function copyFloatArray (source) {
   if (!source || typeof source.length !== 'number' || source.length < 16) return null
   const copy = new Float32Array(source.length)
   for (let i = 0; i < source.length; i++) copy[i] = source[i]
   return copy
 }
 
+function copyBoneMatrices (skeleton) {
+  const fromMatrices = copyFloatArray(skeleton && skeleton.boneMatrices)
+  if (fromMatrices) return fromMatrices
+  const image = skeleton && skeleton.boneTexture && skeleton.boneTexture.image
+  return copyFloatArray(image && image.data)
+}
+
+// Hero Forge packs each bone as three rows in boneMatrices / boneTexture:
+// [r0, r1, r2, tx,  r3, r4, r5, ty,  r6, r7, r8, tz,  padding].
+// The vertex shader rebuilds columns from those rows. Matrix4.fromArray would
+// read the same floats as column-major and collapse the pose.
+function matrixFromHeroForgeBone (data, offset) {
+  return new Matrix4().set(
+    data[offset], data[offset + 1], data[offset + 2], data[offset + 3],
+    data[offset + 4], data[offset + 5], data[offset + 6], data[offset + 7],
+    data[offset + 8], data[offset + 9], data[offset + 10], data[offset + 11],
+    0, 0, 0, 1
+  )
+}
+
 function boneMatrixAt (skeleton, boneIndex, boneMatrices, cache) {
   if (cache[boneIndex]) return cache[boneIndex]
   let matrix = null
   if (boneMatrices && boneMatrices.length >= (boneIndex + 1) * 16) {
-    matrix = new Matrix4().fromArray(boneMatrices, boneIndex * 16)
+    matrix = matrixFromHeroForgeBone(boneMatrices, boneIndex * 16)
   } else if (skeleton && skeleton.bones && skeleton.boneInverses) {
     const bone = skeleton.bones[boneIndex]
     const inverse = skeleton.boneInverses[boneIndex]
     if (bone && inverse && matrixElements(bone.matrixWorld) && matrixElements(inverse)) {
+      // bones[i].matrixWorld * boneInverses[i] is already a column-major Matrix4.
       matrix = new Matrix4().multiplyMatrices(adoptMatrix(bone.matrixWorld), adoptMatrix(inverse))
     }
   }
