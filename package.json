@@ -1,37 +1,39 @@
 {
   "name": "herosaver",
   "private": true,
-  "version": "0.0.0",
-  "description": "Save Configuration and STLs from websites using the THREE.JS framework for academic and educational purposes.",
+  "version": "1.0.0",
+  "description": "Save configuration, STL, OBJ, and glTF from websites that use THREE.js, for academic and educational purposes.",
+  "type": "module",
   "scripts": {
-    "start": "parcel src/herosaver.js",
-    "build": "parcel build src/herosaver.js",
-    "lint": "standard --fix"
+    "start": "node scripts/build.js --watch",
+    "build": "node scripts/build.js",
+    "pretest": "node scripts/build.js",
+    "test": "vitest run"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/notnullgames/Herosaver.git"
+    "url": "git+https://github.com/pivottgodias/Herosaver.git"
   },
-  "keywords": [],
+  "keywords": [
+    "threejs",
+    "gltf",
+    "glb",
+    "stl",
+    "bookmarklet"
+  ],
   "author": "David Konsumer <konsumer@jetboystudio.com> (http://konsumer.js.org)",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/notnullgames/Herosaver/issues"
+    "url": "https://github.com/pivottgodias/Herosaver/issues"
   },
-  "homepage": "https://github.com/notnullgames/Herosaver#readme",
+  "homepage": "https://github.com/pivottgodias/Herosaver#readme",
   "dependencies": {
-    "file-saver": "^2.0.2",
-    "three": "^0.116.1"
+    "three": "^0.187.0",
+    "three-subdivide": "^1.1.5"
   },
   "devDependencies": {
-    "parcel-bundler": "^1.12.4",
-    "pre-commit": "^1.2.2",
-    "standard": "^14.3.4"
-  },
-  "pre-commit": ["lint", "build"],
-  "standard": {
-  "ignore": [
-    "/dist/**/*.js"
-    ]
+    "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
+    "vitest": "^5.1.2"
   }
 }

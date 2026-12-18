@@ -1,59 +1,72 @@
 # Herosaver
 
-Methodology to Save Configuration and STLs from websites using the THREE.JS framework for academic and educational purposes.
+Methodology to save a character configuration, STL, OBJ, and glTF/GLB from websites that use THREE.js, for academic and educational purposes.
 
-Please **Always** think about the **developers** of such websites and try to **support them whenever possible**, as without them, there would be no such tools.
+Please **always** think about the **developers** of such websites and try to **support them whenever possible**. Without them, there would be no such tools.
 
-This is based on some ideas from [TeaWithLucas](https://github.com/TeaWithLucas), with a focus on making UI lighter & code simpler. It had some issues exporting the current format, so I modernized it a bit, and made it work with current site.
+This is based on some ideas from [TeaWithLucas](https://github.com/TeaWithLucas), with a focus on making the UI lighter and the code simpler. It was updated so the current character format can be baked to a static mesh, including skinning and morph targets.
+
+## Pin the script you run
+
+These snippets download JavaScript and `eval` it. That is remote code execution in your browser.
+
+- Pin `COMMIT` to a full commit SHA or a tag you have reviewed.
+- Or change the owner and repository to a fork you control.
+- Do not load an unpinned `master` (or `main`) branch from a third-party repository. The file at that URL can change without notice.
+
+```js
+const HEROSAVER_URL = 'https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js'
+```
+
+Replace `COMMIT` before running anything below.
 
 ## Usage
 
 ### Bookmarklet
 
-You can drag these to your bookmark-bar:
+Drag one of these to your bookmark bar after you replace `COMMIT`:
 
-- [Hero STL](javascript:(() => fetch('https://raw.githubusercontent.com/notnullgames/Herosaver/master/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveStl()))())
-- [Hero OBJ](javascript:(() => fetch('https://raw.githubusercontent.com/notnullgames/Herosaver/master/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveObj()))())
+- Hero STL: `javascript:(() => fetch('https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveStl()))()`
+- Hero OBJ: `javascript:(() => fetch('https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveObj()))()`
+- Hero GLB: `javascript:(() => fetch('https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveGlb()))()`
+- Hero GLTF: `javascript:(() => fetch('https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveGltf()))()`
 
+Open the character page, click the bookmark, and the browser downloads the file.
 
-Go to the page and click the bookmarklet, and it will save the file for you.
+### Browser console
 
-
-### Browser Console
-
-You can also use the developer-console, if you like.
-
-  1. Go to the intended website
-  2. Open the Javascript Console [F12], then click on Console
-  3. Paste the following
+1. Open the character page.
+2. Open the JavaScript console (F12), then click Console.
+3. Paste the following, with `COMMIT` replaced.
 
 ```js
-// code-loader
-g = u => fetch(u || 'https://raw.githubusercontent.com/notnullgames/Herosaver/master/dist/herosaver.js').then(r => r.text()).then(eval)
+const HEROSAVER_URL = 'https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js'
+const g = () => fetch(HEROSAVER_URL).then(r => r.text()).then(eval)
 
-// get STL file
+// STL, OBJ, binary glTF, and JSON glTF
 g().then(() => saveStl())
-
-// get OBJ file
 g().then(() => saveObj())
+g().then(() => saveGlb())
+g().then(() => saveGltf())
 
-// or
-// subdivide 2 (increase smoothing quality)
-g().then(() => saveStl(2))
-```
-
-### development
-
-You can run `npm start` to run a local watching dev-server, so you test the code on real site, and reload changes. Use this code to test in developer console:
-
-```js
-// code-loader, like in console directions, set this up once
-g = u => fetch(u || 'http://localhost:1234/herosaver.js').then(r => r.text()).then(eval)
-
-// get JSON of scene
+// viewer configuration JSON (not a baked mesh)
 g().then(() => saveJson())
 
-// get STL
-g().then(() => saveStl())
+// optional Loop subdivision, clamped to 3 so a typo cannot freeze the tab
+g().then(() => saveStl(2))
+g().then(() => saveGlb(2))
 ```
 
+`saveStl`, `saveObj`, `saveGlb`, and `saveGltf` all take that optional smoothing level. Meshes named `base` and `baseRim` are left unsmoothed. `saveGlb` writes a binary `.glb`. `saveGltf` writes a JSON `.gltf`.
+
+### Development
+
+`npm start` rebuilds the bundle and serves it at <http://127.0.0.1:1234/herosaver.js>. `npm test` runs the exporter tests. `npm run build` writes `dist/herosaver.js` and does not write a source map.
+
+```js
+const g = () => fetch('http://127.0.0.1:1234/herosaver.js').then(r => r.text()).then(eval)
+
+g().then(() => saveJson())
+g().then(() => saveStl())
+g().then(() => saveGltf())
+```

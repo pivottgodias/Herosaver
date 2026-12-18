@@ -1,24 +1,69 @@
-/* global Blob */
+import { STLExporter } from 'three/addons/exporters/STLExporter.js'
+import { OBJExporter } from 'three/addons/exporters/OBJExporter.js'
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
+import { getCharacter, getName, process } from './utils.js'
+import { saveBlob } from './download.js'
 
-import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js'
-import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js'
-import { saveAs } from 'file-saver'
-import { character, getName, process } from './utils'
+function characterGroup (subdivisions) {
+  const character = getCharacter()
+  const mirrored = !!(character.data && character.data.mirroredPose)
+  return process(character, subdivisions, mirrored)
+}
 
-// export full scene as JSON (for debugging)
-// you can use this to load it later: https://threejs.org/docs/#api/en/loaders/ObjectLoader
-window.saveJson = () => saveAs(new Blob([JSON.stringify(window.CK.data.getJson())], { type: 'application/json;charset=utf-8' }), `${getName()}.json`)
+function readCharacterJson () {
+  const ck = typeof window !== 'undefined' ? window.CK : undefined
+  if (!ck || !ck.data || typeof ck.data.getJson !== 'function') {
+    const message = 'Herosaver: window.CK.data.getJson() is not available. Run this on a page where the character viewer has created window.CK.'
+    console.error(message)
+    throw new Error(message)
+  }
+  let payload
+  try {
+    payload = ck.data.getJson()
+  } catch (error) {
+    console.error('Herosaver: window.CK.data.getJson() threw.', error)
+    throw error
+  }
+  const json = JSON.stringify(payload)
+  if (typeof json !== 'string') {
+    const message = 'Herosaver: window.CK.data.getJson() did not return JSON-serializable data.'
+    console.error(message)
+    throw new Error(message)
+  }
+  return json
+}
 
-// export character as STL file
+function exportGltf (subdivisions, binary) {
+  const exporter = new GLTFExporter()
+  const group = characterGroup(subdivisions)
+  const extension = binary ? 'glb' : 'gltf'
+  const mime = binary ? 'model/gltf-binary' : 'model/gltf+json'
+  return exporter.parseAsync(group, { binary }).then(result => {
+    const data = binary || typeof result === 'string' ? result : JSON.stringify(result, null, 2)
+    saveBlob(data, `${getName()}.${extension}`, mime)
+    return result
+  }).catch(error => {
+    console.error(`Herosaver: ${extension.toUpperCase()} export failed.`, error)
+    throw error
+  })
+}
+
+// Raw viewer configuration, not a baked mesh.
+window.saveJson = () => {
+  saveBlob(readCharacterJson(), `${getName()}.json`, 'application/json;charset=utf-8')
+}
+
+// Optional first argument is a Loop subdivision level (clamped, see utils.js).
 window.saveStl = subdivisions => {
-  const group = process(character, subdivisions, !!character.data.mirroredPose)
   const exporter = new STLExporter()
-  saveAs(new Blob([exporter.parse(group)], { type: 'application/sla;charset=utf-8' }), `${getName()}.stl`)
+  saveBlob(exporter.parse(characterGroup(subdivisions)), `${getName()}.stl`, 'application/sla;charset=utf-8')
 }
 
-// export character as OBJ file
 window.saveObj = subdivisions => {
-  const group = process(character, subdivisions, !!character.data.mirroredPose)
   const exporter = new OBJExporter()
-  saveAs(new Blob([exporter.parse(group)], { type: 'application/octet-stream;charset=utf-8' }), `${getName()}.obj`)
+  saveBlob(exporter.parse(characterGroup(subdivisions)), `${getName()}.obj`, 'text/plain;charset=utf-8')
 }
+
+window.saveGlb = subdivisions => exportGltf(subdivisions, true)
+
+window.saveGltf = subdivisions => exportGltf(subdivisions, false)
