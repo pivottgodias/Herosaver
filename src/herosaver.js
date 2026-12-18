@@ -2,12 +2,15 @@ import { STLExporter } from 'three/addons/exporters/STLExporter.js'
 import { OBJExporter } from 'three/addons/exporters/OBJExporter.js'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { getCharacter, getName, process } from './utils.js'
+import { materialFromHost } from './textures.js'
+import { exportFbx } from './fbx.js'
 import { saveBlob } from './download.js'
 
-function characterGroup (subdivisions) {
+function characterGroup (subdivisions, materials) {
   const character = getCharacter()
   const mirrored = !!(character.data && character.data.mirroredPose)
-  return process(character, subdivisions, mirrored)
+  const options = materials ? { materials: true, materialFor: materialFromHost } : undefined
+  return process(character, subdivisions, mirrored, options)
 }
 
 function readCharacterJson () {
@@ -35,7 +38,7 @@ function readCharacterJson () {
 
 function exportGltf (subdivisions, binary) {
   const exporter = new GLTFExporter()
-  const group = characterGroup(subdivisions)
+  const group = characterGroup(subdivisions, true)
   const extension = binary ? 'glb' : 'gltf'
   const mime = binary ? 'model/gltf-binary' : 'model/gltf+json'
   return exporter.parseAsync(group, { binary }).then(result => {
@@ -48,6 +51,16 @@ function exportGltf (subdivisions, binary) {
   })
 }
 
+function fbxArgs (name, subdivisions) {
+  if (typeof name === 'number' && subdivisions === undefined) {
+    return { name: getName(), subdivisions: name }
+  }
+  return {
+    name: (typeof name === 'string' && name) ? name : getName(),
+    subdivisions
+  }
+}
+
 // Raw viewer configuration, not a baked mesh.
 window.saveJson = () => {
   saveBlob(readCharacterJson(), `${getName()}.json`, 'application/json;charset=utf-8')
@@ -56,14 +69,23 @@ window.saveJson = () => {
 // Optional first argument is a Loop subdivision level (clamped, see utils.js).
 window.saveStl = subdivisions => {
   const exporter = new STLExporter()
-  saveBlob(exporter.parse(characterGroup(subdivisions)), `${getName()}.stl`, 'application/sla;charset=utf-8')
+  saveBlob(exporter.parse(characterGroup(subdivisions, false)), `${getName()}.stl`, 'application/sla;charset=utf-8')
 }
 
 window.saveObj = subdivisions => {
   const exporter = new OBJExporter()
-  saveBlob(exporter.parse(characterGroup(subdivisions)), `${getName()}.obj`, 'text/plain;charset=utf-8')
+  saveBlob(exporter.parse(characterGroup(subdivisions, false)), `${getName()}.obj`, 'text/plain;charset=utf-8')
 }
 
 window.saveGlb = subdivisions => exportGltf(subdivisions, true)
 
 window.saveGltf = subdivisions => exportGltf(subdivisions, false)
+
+// Posed mesh with embedded PNG textures. A string names the file; a number is a subdivision level.
+window.saveFbx = (name, subdivisions) => {
+  const args = fbxArgs(name, subdivisions)
+  const group = characterGroup(args.subdivisions, true)
+  const fbx = exportFbx(group, args.name)
+  saveBlob(fbx, `${args.name}.fbx`, 'application/octet-stream')
+  return fbx
+}

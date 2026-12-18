@@ -4,7 +4,7 @@ const watch = process.argv.includes('--watch')
 
 /** @type {import('esbuild').BuildOptions} */
 const options = {
-  entryPoints: ['src/herosaver.js'],
+  entryPoints: ['src/index.js'],
   bundle: true,
   format: 'iife',
   platform: 'browser',

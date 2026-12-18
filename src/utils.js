@@ -183,8 +183,10 @@ function adoptGeometry (foreign) {
   }
   const skinIndexNames = stringList(foreign.skinIndexNames)
   const skinWeightNames = stringList(foreign.skinWeightNames)
+  const skinNames = stringList(foreign.skinNames)
   if (skinIndexNames) geometry.skinIndexNames = skinIndexNames
   if (skinWeightNames) geometry.skinWeightNames = skinWeightNames
+  if (skinNames) geometry.skinNames = skinNames
   return geometry
 }
 
@@ -220,22 +222,37 @@ function mirror (geometry) {
   const source = geometry.index ? geometry.toNonIndexed() : geometry
   const position = source.attributes.position
   const triangles = Math.floor(position.count / 3) * 3
+  const names = Object.keys(source.attributes)
   for (let i = 0; i < triangles; i += 3) {
-    const x = position.getX(i)
-    const y = position.getY(i)
-    const z = position.getZ(i)
-    position.setXYZ(i, position.getX(i + 2), position.getY(i + 2), position.getZ(i + 2))
-    position.setXYZ(i + 2, x, y, z)
+    for (let n = 0; n < names.length; n++) {
+      const attr = source.attributes[names[n]]
+      const size = attr.itemSize
+      for (let k = 0; k < size; k++) {
+        const tmp = attr.array[i * size + k]
+        attr.array[i * size + k] = attr.array[(i + 2) * size + k]
+        attr.array[(i + 2) * size + k] = tmp
+      }
+      attr.needsUpdate = true
+    }
   }
-  position.needsUpdate = true
   return source
 }
 
 // Viewer morphs are offsets added on top of the base vertex (what this tool has
 // always done). Influences live on the mesh; a geometry-level copy is ignored.
+function morphPositionList (geometry) {
+  const packed = geometry.morphAttributes && geometry.morphAttributes.position
+  if (packed && packed.length) return packed
+  const listed = []
+  for (let i = 0; geometry.getAttribute('morphTarget' + i); i++) {
+    listed.push(geometry.getAttribute('morphTarget' + i))
+  }
+  return listed
+}
+
 function bakeMorphTargets (mesh, geometry) {
   const influences = mesh.morphTargetInfluences
-  const morphPositions = geometry.morphAttributes && geometry.morphAttributes.position
+  const morphPositions = morphPositionList(geometry)
   if (!influences || !morphPositions || morphPositions.length === 0) return
 
   const dictionary = mesh.morphTargetDictionary || geometry.morphTargetDictionary || {}
@@ -339,15 +356,124 @@ function bakeWeightedSkin (mesh, geometry, sets, useBindMatrix) {
   position.needsUpdate = true
 }
 
+// Hero Forge stores each influence as [boneIndex, encodedWeight]. The vertex
+// shader turns the stored value into a 0..1 weight with a triangle wave:
+// abs(mod(value + 1, 2) - 1). Values already in 0..1 are unchanged.
+export function decodeSkinWeight (value) {
+  let wrapped = (Number(value) + 1) % 2
+  if (wrapped < 0) wrapped += 2
+  return Math.abs(wrapped - 1)
+}
+
+function packedSkinNames (geometry) {
+  const names = []
+  const listed = stringList(geometry.skinNames) || ['skin0', 'skin1', 'skin2', 'skin3']
+  for (let i = 0; i < listed.length; i++) {
+    if (geometry.getAttribute(listed[i]) && !names.includes(listed[i])) names.push(listed[i])
+  }
+  for (let i = 0; i < 8; i++) {
+    const name = 'skin' + i
+    if (geometry.getAttribute(name) && !names.includes(name)) names.push(name)
+  }
+  return names.length ? names : null
+}
+
+function copyBoneMatrices (skeleton) {
+  const source = skeleton && skeleton.boneMatrices
+  if (!source || typeof source.length !== 'number' || source.length < 16) return null
+  const copy = new Float32Array(source.length)
+  for (let i = 0; i < source.length; i++) copy[i] = source[i]
+  return copy
+}
+
+function boneMatrixAt (skeleton, boneIndex, boneMatrices, cache) {
+  if (cache[boneIndex]) return cache[boneIndex]
+  let matrix = null
+  if (boneMatrices && boneMatrices.length >= (boneIndex + 1) * 16) {
+    matrix = new Matrix4().fromArray(boneMatrices, boneIndex * 16)
+  } else if (skeleton && skeleton.bones && skeleton.boneInverses) {
+    const bone = skeleton.bones[boneIndex]
+    const inverse = skeleton.boneInverses[boneIndex]
+    if (bone && inverse && matrixElements(bone.matrixWorld) && matrixElements(inverse)) {
+      matrix = new Matrix4().multiplyMatrices(adoptMatrix(bone.matrixWorld), adoptMatrix(inverse))
+    }
+  }
+  cache[boneIndex] = matrix
+  return matrix
+}
+
+function skinBind (mesh) {
+  const bindMatrix = adoptMatrix(mesh.bindMatrix)
+  const worldMatrix = adoptMatrix(mesh.matrixWorld)
+  let bindInverse
+  if (mesh.bindMode === 'detached') {
+    bindInverse = matrixElements(mesh.bindMatrixInverse)
+      ? adoptMatrix(mesh.bindMatrixInverse)
+      : bindMatrix.clone().invert()
+  } else {
+    // Attached mode, which Hero Forge uses: bindMatrixInverse tracks matrixWorld.
+    bindInverse = worldMatrix.clone().invert()
+  }
+  return { bindMatrix, bindInverse, worldMatrix }
+}
+
+function bakePackedSkin (mesh, geometry, names) {
+  const skeleton = mesh.skeleton
+  if (!skeleton || !skeleton.bones || !skeleton.bones.length) {
+    console.warn('Herosaver: skinned mesh is missing a skeleton; using its world matrix.', mesh.name || mesh)
+    geometry.applyMatrix4(adoptMatrix(mesh.matrixWorld))
+    return
+  }
+
+  const boneMatrices = copyBoneMatrices(skeleton)
+  const cache = []
+  const bind = skinBind(mesh)
+  const position = geometry.attributes.position
+  const attrs = names.map(name => geometry.getAttribute(name)).filter(Boolean)
+
+  for (let i = 0; i < position.count; i++) {
+    _base.fromBufferAttribute(position, i).applyMatrix4(bind.bindMatrix)
+    _skinned.set(0, 0, 0)
+    let skinSum = 0
+
+    for (let a = 0; a < attrs.length; a++) {
+      const attr = attrs[a]
+      const pairs = Math.floor((attr.itemSize || 0) / 2)
+      for (let p = 0; p < pairs; p++) {
+        const boneIndex = Math.round(attr.getComponent(i, p * 2))
+        const weight = decodeSkinWeight(attr.getComponent(i, p * 2 + 1))
+        if (!weight) continue
+        const boneMatrix = boneMatrixAt(skeleton, boneIndex, boneMatrices, cache)
+        if (!boneMatrix) continue
+        _temp.copy(_base).applyMatrix4(boneMatrix)
+        _skinned.addScaledVector(_temp, weight)
+        skinSum += weight
+      }
+    }
+
+    if (skinSum === 0) {
+      _vertex.fromBufferAttribute(position, i).applyMatrix4(bind.worldMatrix)
+    } else {
+      _skinned.multiplyScalar(1 / skinSum)
+      _vertex.copy(_skinned).applyMatrix4(bind.bindInverse).applyMatrix4(bind.worldMatrix)
+    }
+    position.setXYZ(i, _vertex.x, _vertex.y, _vertex.z)
+  }
+  position.needsUpdate = true
+}
+
 function bakeMesh (mesh) {
   const geometry = adoptGeometry(mesh.geometry)
   bakeMorphTargets(mesh, geometry)
 
   const legacy = legacySkinSets(geometry)
+  const packed = packedSkinNames(geometry)
   const skinIndex = geometry.getAttribute('skinIndex')
   const skinWeight = geometry.getAttribute('skinWeight')
   if (legacy) {
     bakeWeightedSkin(mesh, geometry, legacy, false)
+  } else if (mesh.skeleton && packed) {
+    bakePackedSkin(mesh, geometry, packed)
   } else if (mesh.skeleton && skinIndex && skinWeight) {
     bakeWeightedSkin(mesh, geometry, [{ index: 'skinIndex', weight: 'skinWeight' }], true)
   } else {
@@ -359,10 +485,11 @@ function bakeMesh (mesh) {
 }
 
 function finalizeGeometry (geometry) {
-  const names = []
+  const names = ['skinIndex', 'skinWeight', 'color']
   if (Array.isArray(geometry.skinIndexNames)) names.push(...geometry.skinIndexNames)
   if (Array.isArray(geometry.skinWeightNames)) names.push(...geometry.skinWeightNames)
-  names.push('skinIndex', 'skinWeight')
+  if (Array.isArray(geometry.skinNames)) names.push(...geometry.skinNames)
+  for (let i = 0; i < 8; i++) names.push('skin' + i, 'morphTarget' + i, 'morphPacked' + i)
   for (let i = 0; i < names.length; i++) {
     if (typeof names[i] === 'string') geometry.deleteAttribute(names[i])
   }
@@ -372,22 +499,46 @@ function finalizeGeometry (geometry) {
   return geometry
 }
 
-export function process (object3d, smooth, mirroredPose) {
-  if (!object3d || typeof object3d.traverseVisible !== 'function') {
-    throw new Error('Herosaver: the character object is not a THREE.Object3D.')
-  }
-
-  if (typeof object3d.updateMatrixWorld === 'function') {
+function refreshPose (object3d) {
+  const ck = getCK()
+  const scene = ck && ck.scene
+  const roots = []
+  if (scene && typeof scene.updateMatrixWorld === 'function') roots.push(scene)
+  if (object3d && roots.indexOf(object3d) === -1) roots.push(object3d)
+  for (let i = 0; i < roots.length; i++) {
+    if (typeof roots[i].updateMatrixWorld !== 'function') continue
     try {
-      object3d.updateMatrixWorld(true)
+      roots[i].updateMatrixWorld(true)
     } catch (error) {
       console.warn('Herosaver: could not refresh world matrices on the host character.', error)
     }
   }
+
+  const visit = mesh => {
+    const skeleton = mesh && mesh.skeleton
+    if (!skeleton || typeof skeleton.update !== 'function') return
+    try {
+      skeleton.update()
+    } catch (error) {
+      console.warn('Herosaver: could not refresh a skeleton before baking the pose.', error)
+    }
+  }
+  if (typeof object3d.traverse === 'function') object3d.traverse(visit)
+  else if (typeof object3d.traverseVisible === 'function') object3d.traverseVisible(visit)
+}
+
+export function process (object3d, smooth, mirroredPose, options) {
+  if (!object3d || typeof object3d.traverseVisible !== 'function') {
+    throw new Error('Herosaver: the character object is not a THREE.Object3D.')
+  }
+
+  refreshPose(object3d)
   const level = resolveSubdivisions(smooth)
   const material = new MeshBasicMaterial()
   const group = new Group()
   group.name = 'herosaver'
+  const withMaterials = !!(options && options.materials)
+  const materialFor = options && options.materialFor
 
   object3d.traverseVisible(mesh => {
     if (!mesh || !mesh.isMesh) return
@@ -403,7 +554,10 @@ export function process (object3d, smooth, mirroredPose) {
     }
     finalizeGeometry(geometry)
 
-    const baked = new Mesh(geometry, material)
+    const bakedMaterial = withMaterials && typeof materialFor === 'function'
+      ? materialFor(mesh, geometry)
+      : material
+    const baked = new Mesh(geometry, bakedMaterial || material)
     baked.name = mesh.name || 'mesh'
     group.add(baked)
   })

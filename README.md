@@ -10,13 +10,15 @@ This is based on some ideas from [TeaWithLucas](https://github.com/TeaWithLucas)
 
 Learn more about how to use this [here](docs/index.md).
 
-`saveStl`, `saveObj`, `saveGlb`, and `saveGltf` bake the current `window.CK.character` mesh (pose, skinning, and morph targets) and download a file. Pass an optional Loop subdivision level, from 1 to 3, when you want extra smoothing. `saveJson` downloads the viewer's own configuration JSON.
+`saveStl`, `saveObj`, `saveGlb`, `saveGltf`, and `saveFbx` bake the current `window.CK.character` mesh (pose, skinning, and morph targets) and download a file. Pass an optional Loop subdivision level, from 1 to 3, when you want extra smoothing. `saveGlb`, `saveGltf`, and `saveFbx` also embed the character textures. `saveFbx` takes an optional file name. `saveJson` downloads the viewer's own configuration JSON.
 
 ```js
 saveStl()
 saveObj(2)
 saveGlb()
 saveGltf(2)
+saveFbx()
+saveFbx('Hero')
 saveJson()
 ```
 

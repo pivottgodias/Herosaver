@@ -30,6 +30,7 @@ Drag one of these to your bookmark bar after you replace `COMMIT`:
 - Hero OBJ: `javascript:(() => fetch('https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveObj()))()`
 - Hero GLB: `javascript:(() => fetch('https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveGlb()))()`
 - Hero GLTF: `javascript:(() => fetch('https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveGltf()))()`
+- Hero FBX: `javascript:(() => fetch('https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveFbx()))()`
 
 Open the character page, click the bookmark, and the browser downloads the file.
 
@@ -48,6 +49,7 @@ g().then(() => saveStl())
 g().then(() => saveObj())
 g().then(() => saveGlb())
 g().then(() => saveGltf())
+g().then(() => saveFbx())
 
 // viewer configuration JSON (not a baked mesh)
 g().then(() => saveJson())
@@ -57,7 +59,7 @@ g().then(() => saveStl(2))
 g().then(() => saveGlb(2))
 ```
 
-`saveStl`, `saveObj`, `saveGlb`, and `saveGltf` all take that optional smoothing level. Meshes named `base` and `baseRim` are left unsmoothed. `saveGlb` writes a binary `.glb`. `saveGltf` writes a JSON `.gltf`.
+`saveStl`, `saveObj`, `saveGlb`, `saveGltf`, and `saveFbx` all take that optional smoothing level. Meshes named `base` and `baseRim` are left unsmoothed. `saveGlb` writes a binary `.glb`. `saveGltf` writes a JSON `.gltf`. `saveFbx` writes an ASCII `.fbx` with the posed mesh, UVs, materials, and embedded PNG textures. `saveFbx('Hero')` sets the file name.
 
 ### Development
 
@@ -69,4 +71,5 @@ const g = () => fetch('http://127.0.0.1:1234/herosaver.js').then(r => r.text()).
 g().then(() => saveJson())
 g().then(() => saveStl())
 g().then(() => saveGltf())
+g().then(() => saveFbx())
 ```
