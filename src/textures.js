@@ -10,7 +10,28 @@ function uniformTexture (material, name) {
   const uniforms = material && material.uniforms
   const entry = uniforms && uniforms[name]
   if (!entry) return null
-  return entry.value || entry
+  const value = entry.value || entry
+  if (value && value.isWebGLRenderTarget && value.texture) return value.texture
+  if (value && value.texture && !value.isTexture && value.texture.isTexture) return value.texture
+  return value
+}
+
+function looksLikeRenderer (value) {
+  return !!(value && (typeof value.readRenderTargetPixels === 'function' || typeof value.getContext === 'function'))
+}
+
+function scanRenderer (root, depth, seen) {
+  if (!root || depth < 0 || typeof root !== 'object' || seen.has(root)) return null
+  seen.add(root)
+  if (looksLikeRenderer(root)) return root
+  const keys = Object.keys(root)
+  for (let i = 0; i < keys.length && i < 40; i++) {
+    let child
+    try { child = root[keys[i]] } catch { continue }
+    const found = scanRenderer(child, depth - 1, seen)
+    if (found) return found
+  }
+  return null
 }
 
 function textureSize (texture) {
@@ -22,11 +43,20 @@ function textureSize (texture) {
 
 function findRenderer () {
   const ck = typeof window !== 'undefined' ? window.CK : null
-  if (!ck) return null
-  const candidates = [ck.renderer, ck.Renderer, ck.webglRenderer, ck.glRenderer]
-  for (const candidate of candidates) {
-    if (candidate && (typeof candidate.getContext === 'function' || typeof candidate.readRenderTargetPixels === 'function')) {
-      return candidate
+  if (ck) {
+    const candidates = [ck.renderer, ck.Renderer, ck.webglRenderer, ck.glRenderer, ck.ColorBake && ck.ColorBake.renderer]
+    for (const candidate of candidates) {
+      if (looksLikeRenderer(candidate)) return candidate
+    }
+    const scanned = scanRenderer(ck, 2, new Set())
+    if (scanned) return scanned
+  }
+  if (typeof document !== 'undefined') {
+    const canvases = document.querySelectorAll ? document.querySelectorAll('canvas') : []
+    for (let i = 0; i < canvases.length; i++) {
+      const canvas = canvases[i]
+      const gl = (canvas.getContext && (canvas.getContext('webgl2') || canvas.getContext('webgl'))) || null
+      if (gl) return { getContext: () => gl, __herosaverCanvas: canvas }
     }
   }
   return null
@@ -47,6 +77,7 @@ function findRenderTarget (texture) {
   for (const target of list) {
     if (!target) continue
     if (target === texture || target.texture === texture) return target
+    if (target.texture && texture && target.texture.uuid && target.texture.uuid === texture.uuid) return target
   }
   return null
 }
@@ -162,6 +193,9 @@ export function texturePixels (texture) {
   if (image && image.data && image.width && image.height) {
     return pixelsFromImageData(image)
   }
+  if (texture.source && texture.source.data && texture.source.data.data && texture.image && texture.image.width) {
+    return pixelsFromImageData({ data: texture.source.data.data, width: texture.image.width, height: texture.image.height })
+  }
   if (image && (image.width || image.videoWidth)) {
     const drawn = pixelsFromCanvasSource(image)
     if (drawn) return drawn
@@ -210,8 +244,15 @@ export function materialFromHost (mesh, geometry) {
   const emissiveMap = uniformTexture(host, 'emissiveAtlasMap') || host.emissiveMap
   const occlusionMap = uniformTexture(host, 'occlusionMap') || host.aoMap
 
-  const albedo = canvasTexture(texturePixels(colorMap), SRGBColorSpace)
+  const albedoPixels = texturePixels(colorMap)
+  const albedo = canvasTexture(albedoPixels, SRGBColorSpace)
   if (albedo) material.map = albedo
+  else if (albedoPixels && albedoPixels.width === 1 && albedoPixels.height === 1) {
+    material.color.setRGB(albedoPixels.rgba[0] / 255, albedoPixels.rgba[1] / 255, albedoPixels.rgba[2] / 255)
+  }
+  if (geometry && !geometry.getAttribute('uv') && geometry.getAttribute('uv2')) {
+    geometry.setAttribute('uv', geometry.getAttribute('uv2'))
+  }
   const normal = canvasTexture(texturePixels(normalMap), NoColorSpace)
   if (normal) material.normalMap = normal
   const physical = canvasTexture(texturePixels(physicalMap), NoColorSpace)

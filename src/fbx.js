@@ -19,6 +19,7 @@ function node (name, props = [], children = []) {
 }
 
 function pInt (value) { return { type: 'I', value } }
+function pBool (value) { return { type: 'C', value: !!value } }
 function pLong (value) { return { type: 'L', value: BigInt(value) } }
 function pDouble (value) { return { type: 'D', value } }
 function pString (value) { return { type: 'S', value: String(value) } }
@@ -40,6 +41,12 @@ function prop70 (name, type, label, values) {
 
 function encodeProp (prop) {
   const text = encoder()
+  if (prop.type === 'C') {
+    const out = new Uint8Array(2)
+    out[0] = 0x43
+    out[1] = prop.value ? 1 : 0
+    return out
+  }
   if (prop.type === 'I') {
     const out = new Uint8Array(5)
     out[0] = 0x49
@@ -125,6 +132,16 @@ function writeNode (item, target, offset, isLast) {
   }
   if (cursor !== end) throw new Error('Herosaver: FBX node size mismatch for ' + item.name)
   return end
+}
+
+function definitionNodes (objects) {
+  const counts = {}
+  for (const object of objects) counts[object.name] = (counts[object.name] || 0) + 1
+  const children = [node('Version', [pInt(100)]), node('Count', [pInt(objects.length)])]
+  for (const type of Object.keys(counts)) {
+    children.push(node('ObjectType', [pString(type)], [node('Count', [pInt(counts[type])])]))
+  }
+  return children
 }
 
 function geometryArrays (geometry) {
@@ -218,7 +235,7 @@ function modelNode (id, name) {
       prop70('Lcl Rotation', 'Lcl Rotation', '', [0, 0, 0]),
       prop70('Lcl Scaling', 'Lcl Scaling', '', [1, 1, 1])
     ]),
-    node('Shading', [pInt(1)]),
+    node('Shading', [pBool(true)]),
     node('Culling', [pString('CullingOff')])
   ])
 }
@@ -345,10 +362,7 @@ export function exportFbx (root, name = 'Hero') {
         node('RootNode', [pLong(0)])
       ])
     ]),
-    node('Definitions', [], [
-      node('Version', [pInt(100)]),
-      node('Count', [pInt(objects.length)])
-    ]),
+    node('Definitions', [], definitionNodes(objects)),
     node('Objects', [], objects),
     node('Connections', [], connections)
   ]

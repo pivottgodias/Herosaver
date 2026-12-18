@@ -136,6 +136,7 @@ function readBinaryFbx (bytes) {
   function readProp (offset) {
     const type = String.fromCharCode(bytes[offset])
     offset += 1
+    if (type === 'C') return { value: bytes[offset] === 1, offset: offset + 1 }
     if (type === 'I') return { value: view.getInt32(offset, true), offset: offset + 4 }
     if (type === 'L') return { value: view.getBigInt64(offset, true), offset: offset + 8 }
     if (type === 'D') return { value: view.getFloat64(offset, true), offset: offset + 8 }
@@ -389,6 +390,41 @@ describe('textures and FBX', () => {
     const content = findNode(nodes, 'Content').props[0]
     expect(Array.from(content.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47])
     expect(findNode(nodes, 'Connections').children.some(item => item.props[0] && new TextDecoder().decode(item.props[0]) === 'OP')).toBe(true)
+
+    const geometryName = geometry.props[1]
+    expect(Array.from(geometryName.subarray(geometryName.length - 10))).toEqual([0, 1, 71, 101, 111, 109, 101, 116, 114, 121])
+    const model = findNode(nodes, 'Model')
+    const modelName = model.props[1]
+    expect(modelName[modelName.length - 7]).toBe(0)
+    expect(modelName[modelName.length - 6]).toBe(1)
+    expect(new TextDecoder().decode(modelName.subarray(modelName.length - 5))).toBe('Model')
+    const connections = findNode(nodes, 'Connections').children
+    const decoded = connections.map(item => ({
+      kind: new TextDecoder().decode(item.props[0]),
+      child: item.props[1],
+      parent: item.props[2],
+      property: item.props[3] ? new TextDecoder().decode(item.props[3]) : null
+    }))
+    expect(decoded.some(item => item.kind === 'OO' && item.parent === 0n)).toBe(true)
+    expect(decoded.some(item => item.kind === 'OO' && item.property == null)).toBe(true)
+    expect(decoded.some(item => item.kind === 'OP' && item.property === 'DiffuseColor')).toBe(true)
+    const definitions = findNode(nodes, 'Definitions')
+    expect(definitions.children.some(item => item.name === 'ObjectType' && new TextDecoder().decode(item.props[0]) === 'Geometry')).toBe(true)
+    expect(definitions.children.some(item => item.name === 'ObjectType' && new TextDecoder().decode(item.props[0]) === 'Model')).toBe(true)
+    expect(findNode(geometry.children, 'Layer')).toBeTruthy()
+    expect(findNode(geometry.children, 'LayerElementUV')).toBeTruthy()
+    expect(model.children.some(item => item.name === 'Version' && item.props[0] === 232)).toBe(true)
+  })
+
+  it('exports a 1x1 color atlas as a base color texture', async () => {
+    const texture = new THREE.DataTexture(new Uint8Array([32, 64, 128, 255]), 1, 1)
+    texture.needsUpdate = true
+    character([texturedMesh('eyeR', texture)], 'Eye')
+    await window.saveGlb()
+    const bytes = await lastBytes()
+    const jsonLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(12, true)
+    const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)))
+    expect(json.materials[0].pbrMetallicRoughness.baseColorTexture).toBeTruthy()
   })
 
   it('reads a GPU-only atlas back through the renderer', async () => {
@@ -419,6 +455,45 @@ describe('textures and FBX', () => {
     const bytes = await lastBytes()
     const pngAt = bytes.findIndex((value, index) => value === 0x89 && bytes[index + 1] === 0x50)
     expect(pngAt).toBeGreaterThan(0)
+    const jsonLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(12, true)
+    const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)))
+    expect(json.materials[0].pbrMetallicRoughness.baseColorTexture).toBeTruthy()
+  })
+})
+
+describe('glTF attribute counts', () => {
+  it('drops instanceIndex and paint masks so every exported attribute matches the vertex count', async () => {
+    const vertexCount = 100
+    const positions = new Float32Array(vertexCount * 3)
+    const uvs = new Float32Array(vertexCount * 2)
+    for (let i = 0; i < vertexCount; i++) {
+      positions[i * 3] = i
+      uvs[i * 2] = i / vertexCount
+    }
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+    geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2))
+    geometry.setAttribute('instanceIndex', new THREE.InstancedBufferAttribute(new Float32Array(16), 1))
+    for (let c = 2; c <= 8; c++) {
+      geometry.setAttribute('color' + c, new THREE.Float32BufferAttribute(new Float32Array(vertexCount * 3), 3))
+    }
+    geometry.setIndex([0, 1, 2])
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial())
+    mesh.name = 'body'
+    character([mesh], 'Attrs')
+
+    await window.saveGlb()
+    const bytes = await lastBytes()
+    const jsonLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(12, true)
+    const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)))
+    const primitive = json.meshes[0].primitives[0]
+    const names = Object.keys(primitive.attributes)
+    expect(names.some(name => name === '_INSTANCEINDEX' || name.startsWith('_COLOR'))).toBe(false)
+    const positionCount = json.accessors[primitive.attributes.POSITION].count
+    expect(positionCount).toBe(vertexCount)
+    for (const name of names) {
+      expect(json.accessors[primitive.attributes[name]].count).toBe(positionCount)
+    }
   })
 
   it('writes a PNG whose pixels round-trip', () => {

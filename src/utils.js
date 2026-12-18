@@ -144,14 +144,34 @@ function stringList (value) {
   return out.length ? out : null
 }
 
+function bakeAttributeName (name, foreign) {
+  if (name === 'position' || name === 'uv' || name === 'uv1' || name === 'uv2') return true
+  if (name === 'skinIndex' || name === 'skinWeight') return true
+  if (/^skin\d+$/.test(name) || /^morphTarget\d+$/.test(name) || /^morphPacked\d+$/.test(name)) return true
+  const lists = [foreign.skinNames, foreign.skinIndexNames, foreign.skinWeightNames]
+  for (let i = 0; i < lists.length; i++) {
+    const list = lists[i]
+    if (list && typeof list.length === 'number') {
+      for (let j = 0; j < list.length; j++) if (list[j] === name) return true
+    }
+  }
+  return false
+}
+
 function adoptGeometry (foreign) {
   const geometry = new BufferGeometry()
   const attributes = foreign.attributes || {}
   const names = Object.keys(attributes)
+  const position = attributes.position
+  const vertexCount = position && (position.count || (position.array && position.itemSize ? position.array.length / position.itemSize : 0))
   for (let i = 0; i < names.length; i++) {
-    if (names[i] === 'normal' || names[i] === 'tangent') continue
-    const adopted = adoptAttribute(attributes[names[i]])
-    if (adopted) geometry.setAttribute(names[i], adopted)
+    const name = names[i]
+    const source = attributes[name]
+    if (!bakeAttributeName(name, foreign)) continue
+    if (source && source.isInstancedBufferAttribute) continue
+    if (name !== 'position' && vertexCount && source && source.count && source.count !== vertexCount) continue
+    const adopted = adoptAttribute(source)
+    if (adopted) geometry.setAttribute(name, adopted)
   }
 
   const index = foreign.index
@@ -510,13 +530,14 @@ function bakeMesh (mesh) {
 }
 
 function finalizeGeometry (geometry) {
-  const names = ['skinIndex', 'skinWeight', 'color']
-  if (Array.isArray(geometry.skinIndexNames)) names.push(...geometry.skinIndexNames)
-  if (Array.isArray(geometry.skinWeightNames)) names.push(...geometry.skinWeightNames)
-  if (Array.isArray(geometry.skinNames)) names.push(...geometry.skinNames)
-  for (let i = 0; i < 8; i++) names.push('skin' + i, 'morphTarget' + i, 'morphPacked' + i)
-  for (let i = 0; i < names.length; i++) {
-    if (typeof names[i] === 'string') geometry.deleteAttribute(names[i])
+  const position = geometry.getAttribute('position')
+  const vertexCount = position ? position.count : 0
+  const keep = new Set(['position', 'uv', 'uv1', 'uv2'])
+  for (const name of Object.keys(geometry.attributes)) {
+    const attr = geometry.attributes[name]
+    if (!keep.has(name) || attr.isInstancedBufferAttribute || (vertexCount && attr.count !== vertexCount)) {
+      geometry.deleteAttribute(name)
+    }
   }
   geometry.morphAttributes = {}
   geometry.morphTargetsRelative = false
