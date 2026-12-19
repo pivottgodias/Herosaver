@@ -688,11 +688,43 @@ describe('file exporters', () => {
     }
 
     const eyeNode = rigged.getObjectByName('eyeR')
-    expect(eyeNode.parent.name).toBe('spine')
-    expect(eyeNode.position.y).toBeCloseTo(0.1, 4)
-    const eyeWorld = new THREE.Vector3()
-    eyeNode.getWorldPosition(eyeWorld)
-    expect(eyeWorld.y).toBeCloseTo(1.2 * 0.5, 4)
+    expect(eyeNode.isSkinnedMesh).toBe(true)
+    expect(rigged.name).not.toBe('herosaver')
+    expect(rigged.getObjectByName('herosaver')).toBeUndefined()
+    const eyeJoints = eyeNode.geometry.getAttribute('skinIndex')
+    const eyeWeights = eyeNode.geometry.getAttribute('skinWeight')
+    expect(eyeWeights.getX(0)).toBeCloseTo(1, 5)
+    const eyeBind = eyeNode.geometry.getAttribute('position')
+    const rest = new THREE.Vector3().fromBufferAttribute(eyeBind, 1)
+    expect(rest.length()).toBeGreaterThan(0.01)
+
+    eyeNode.skeleton.update()
+    const posedEye = new THREE.Vector3()
+    const eyeSkin = new THREE.Matrix4().multiplyMatrices(
+      eyeNode.skeleton.bones[eyeJoints.getX(0)].matrixWorld,
+      eyeNode.skeleton.boneInverses[eyeJoints.getX(0)]
+    )
+    posedEye.fromBufferAttribute(eyeBind, 1).applyMatrix4(eyeSkin)
+    const expectedEye = new THREE.Vector3(0.1, 0, 0).applyMatrix4(eye.matrixWorld)
+    expect(posedEye.x).toBeCloseTo(expectedEye.x * 0.5, 3)
+    expect(posedEye.y).toBeCloseTo(expectedEye.y * 0.5, 3)
+    expect(posedEye.z).toBeCloseTo(expectedEye.z * 0.5, 3)
+
+    const anchorIndex = eyeJoints.getX(0)
+    const restWorld = eyeNode.skeleton.boneInverses[anchorIndex].clone().invert()
+    const anchorWorld = new THREE.Matrix4().copy(spine.matrixWorld)
+    anchorWorld.elements[12] *= 0.5
+    anchorWorld.elements[13] *= 0.5
+    anchorWorld.elements[14] *= 0.5
+    const meshWorld = new THREE.Matrix4().copy(eye.matrixWorld)
+    meshWorld.elements[12] *= 0.5
+    meshWorld.elements[13] *= 0.5
+    meshWorld.elements[14] *= 0.5
+    const localToAnchor = anchorWorld.clone().invert().multiply(meshWorld)
+    const expectedRest = new THREE.Vector3(0.1, 0, 0).multiplyScalar(0.5).applyMatrix4(restWorld.clone().multiply(localToAnchor))
+    expect(rest.x).toBeCloseTo(expectedRest.x, 3)
+    expect(rest.y).toBeCloseTo(expectedRest.y, 3)
+    expect(rest.z).toBeCloseTo(expectedRest.z, 3)
 
     const glb = await window.saveRiggedGlb()
     expect(glb.byteLength).toBeGreaterThan(100)
@@ -706,9 +738,62 @@ describe('file exporters', () => {
     const jointNames = json.skins[0].joints.map(index => json.nodes[index].name)
     expect(jointNames).toContain('spine')
     expect(jointNames).not.toContain('unused')
-    const eyeIndex = json.nodes.findIndex(node => node.name === 'eyeR')
-    const spineIndex = json.nodes.findIndex(node => node.name === 'spine')
-    expect(json.nodes[spineIndex].children).toContain(eyeIndex)
+    expect(json.nodes.some(node => node.name === 'herosaver')).toBe(false)
+    const eyeNodeJson = json.nodes.find(node => node.name === 'eyeR')
+    expect(eyeNodeJson.skin).toBeGreaterThanOrEqual(0)
+  })
+
+  it('falls back when an anchor bone has a degenerate skin matrix', () => {
+    const rootBone = new THREE.Bone()
+    rootBone.name = 'root'
+    const jaw = new THREE.Bone()
+    jaw.name = 'jaw'
+    jaw.position.set(0, 1.5, 0)
+    rootBone.add(jaw)
+
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3))
+    geometry.setAttribute('skin0', new THREE.Float32BufferAttribute([
+      0, 1, 0, 0,
+      0, 1, 0, 0,
+      0, 1, 0, 0
+    ], 4))
+    geometry.skinNames = ['skin0']
+    const body = new THREE.SkinnedMesh(geometry, new THREE.MeshBasicMaterial())
+    body.name = 'body'
+    body.add(rootBone)
+    const skeleton = new THREE.Skeleton([rootBone, jaw])
+    body.bind(skeleton)
+    rootBone.updateMatrixWorld(true)
+    skeleton.update()
+    skeleton.boneMatrices = new Float32Array(32)
+    const rootSkin = new THREE.Matrix4().multiplyMatrices(rootBone.matrixWorld, skeleton.boneInverses[0])
+    const e = rootSkin.elements
+    skeleton.boneMatrices[0] = e[0]; skeleton.boneMatrices[1] = e[4]; skeleton.boneMatrices[2] = e[8]; skeleton.boneMatrices[3] = e[12]
+    skeleton.boneMatrices[4] = e[1]; skeleton.boneMatrices[5] = e[5]; skeleton.boneMatrices[6] = e[9]; skeleton.boneMatrices[7] = e[13]
+    skeleton.boneMatrices[8] = e[2]; skeleton.boneMatrices[9] = e[6]; skeleton.boneMatrices[10] = e[10]; skeleton.boneMatrices[11] = e[14]
+
+    const teeth = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([
+      0, 0, 0, 0.1, 0, 0, 0, 0.1, 0
+    ], 3)), new THREE.MeshBasicMaterial())
+    teeth.name = 'teeth'
+    teeth.position.set(0, 0.1, 0.2)
+    jaw.add(teeth)
+
+    const root = new THREE.Group()
+    root.add(body)
+    root.updateMatrixWorld(true)
+    const rigged = buildRiggedGroup(root)
+    const teethNode = rigged.getObjectByName('teeth')
+    expect(teethNode.isSkinnedMesh).toBe(true)
+    const jawClone = rigged.getObjectByName('jaw')
+    const jawWorld = new THREE.Vector3()
+    jawClone.getWorldPosition(jawWorld)
+    expect(jawWorld.y).toBeCloseTo(1.5 * 0.5, 4)
+    const inverse = teethNode.skeleton.boneInverses[teethNode.geometry.getAttribute('skinIndex').getX(0)]
+    expect(Math.abs(inverse.determinant())).toBeGreaterThan(1e-6)
+    const rest = new THREE.Vector3().fromBufferAttribute(teethNode.geometry.getAttribute('position'), 1)
+    expect(rest.length()).toBeGreaterThan(0.01)
   })
 
   it('keeps child bone world positions across a non-bone parent', () => {

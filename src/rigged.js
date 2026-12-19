@@ -1,9 +1,9 @@
 import {
   Bone,
   BufferAttribute,
-  Group,
   Matrix4,
   Mesh,
+  Scene,
   Skeleton,
   SkinnedMesh,
   Uint16BufferAttribute
@@ -36,6 +36,10 @@ function scaleTranslation (matrix, scale = RIG_EXPORT_SCALE) {
   scaled.elements[13] *= scale
   scaled.elements[14] *= scale
   return scaled
+}
+
+function isSingular (matrix) {
+  return !matrix || Math.abs(matrix.determinant()) < 1e-8
 }
 
 function skinMatrixFor (skeleton, boneIndex, boneMatrices) {
@@ -191,11 +195,25 @@ function prepareSkinnedGeometry (mesh, boneRemap, rootIndex) {
   return geometry
 }
 
-function prepareBoneRigidGeometry (mesh) {
+function prepareBoneRigidGeometry (mesh, bindTransform) {
   const geometry = adoptGeometry(mesh.geometry)
   bakeMorphTargets(mesh, geometry)
   geometry.scale(RIG_EXPORT_SCALE, RIG_EXPORT_SCALE, RIG_EXPORT_SCALE)
-  return finalizeGeometry(geometry)
+  geometry.applyMatrix4(bindTransform)
+  const prepared = finalizeGeometry(geometry)
+  const count = prepared.getAttribute('position').count
+  const joints = new Uint16Array(count * 4)
+  const weights = new Float32Array(count * 4)
+  for (let i = 0; i < count; i++) weights[i * 4] = 1
+  prepared.setAttribute('skinIndex', new Uint16BufferAttribute(joints, 4))
+  prepared.setAttribute('skinWeight', new BufferAttribute(weights, 4))
+  return prepared
+}
+
+function bindRigidSkin (geometry, anchorIndex) {
+  const joints = geometry.getAttribute('skinIndex')
+  for (let i = 0; i < joints.count; i++) joints.setXYZW(i, anchorIndex, 0, 0, 0)
+  joints.needsUpdate = true
 }
 
 function prepareWorldRigidGeometry (mesh) {
@@ -246,13 +264,21 @@ export function buildRiggedGroup (character, materialFor) {
     clones.set(bone, cloneBone(bone))
     worldScaled.set(bone, scaleTranslation(adoptMatrix(bone.matrixWorld)))
   }
-  const group = new Group()
-  group.name = 'herosaver'
+  const scene = new Scene()
+  const rootBones = []
   for (const bone of kept) {
     const clone = clones.get(bone)
     const parent = keptParentBone(bone, kept)
     if (parent && clones.has(parent)) clones.get(parent).add(clone)
-    else group.add(clone)
+    else rootBones.push(clone)
+  }
+  if (rootBones.length === 1) {
+    scene.add(rootBones[0])
+  } else if (rootBones.length > 1) {
+    const root = new Bone()
+    root.name = 'Root'
+    for (const bone of rootBones) root.add(bone)
+    scene.add(root)
   }
   for (const bone of kept) {
     const clone = clones.get(bone)
@@ -263,7 +289,7 @@ export function buildRiggedGroup (character, materialFor) {
       : world.clone()
     applyLocalMatrix(clone, local)
   }
-  group.updateMatrixWorld(true)
+  scene.updateMatrixWorld(true)
 
   const skeletonCache = new Map()
   function prunedSkeleton (hostSkeleton) {
@@ -277,14 +303,28 @@ export function buildRiggedGroup (character, materialFor) {
       if (!bone || !clones.has(bone)) continue
       remap.set(i, bones.length)
       bones.push(clones.get(bone))
-      const skinScaled = scaleTranslation(skinMatrixFor(hostSkeleton, i, boneMatrices))
       const boneWorld = worldScaled.get(bone) || scaleTranslation(adoptMatrix(bone.matrixWorld))
-      inverses.push(boneWorld.clone().invert().multiply(skinScaled))
+      const skin = skinMatrixFor(hostSkeleton, i, boneMatrices)
+      if (!isSingular(skin)) {
+        inverses.push(boneWorld.clone().invert().multiply(scaleTranslation(skin)))
+        continue
+      }
+      const hostInverse = hostSkeleton.boneInverses && hostSkeleton.boneInverses[i]
+        ? scaleTranslation(adoptMatrix(hostSkeleton.boneInverses[i]))
+        : null
+      inverses.push(hostInverse && !isSingular(hostInverse) ? hostInverse : boneWorld.clone().invert())
     }
     const skeleton = new Skeleton(bones, inverses)
-    const record = { skeleton, remap, rootIndex: 0 }
+    const record = { skeleton, remap, rootIndex: 0, host: hostSkeleton }
     skeletonCache.set(hostSkeleton, record)
     return record
+  }
+
+  function skeletonForBone (bone) {
+    for (const hostSkeleton of skeletons) {
+      if (hostSkeleton.bones && hostSkeleton.bones.includes(bone)) return prunedSkeleton(hostSkeleton)
+    }
+    return null
   }
 
   for (const mesh of meshes) {
@@ -295,31 +335,41 @@ export function buildRiggedGroup (character, materialFor) {
       const material = typeof materialFor === 'function' ? materialFor(mesh, geometry) : mesh.material
       const skinned = new SkinnedMesh(geometry, material)
       skinned.name = mesh.name || 'mesh'
-      group.add(skinned)
+      scene.add(skinned)
       skinned.bind(pruned.skeleton, new Matrix4())
       continue
     }
 
     const anchor = parentBone(mesh, boneSet)
     if (anchor && clones.has(anchor)) {
-      const geometry = prepareBoneRigidGeometry(mesh)
-      const material = typeof materialFor === 'function' ? materialFor(mesh, geometry) : mesh.material
-      const rigid = new Mesh(geometry, material)
-      rigid.name = mesh.name || 'mesh'
-      clones.get(anchor).add(rigid)
-      const meshWorld = scaleTranslation(adoptMatrix(mesh.matrixWorld))
-      const local = worldScaled.get(anchor).clone().invert().multiply(meshWorld)
-      applyLocalMatrix(rigid, local)
-      continue
+      const pruned = skeletonForBone(anchor)
+      const anchorIndex = pruned && pruned.host.bones.indexOf(anchor)
+      const prunedIndex = pruned && anchorIndex >= 0 ? pruned.remap.get(anchorIndex) : null
+      if (pruned && prunedIndex != null) {
+        const anchorWorld = worldScaled.get(anchor) || scaleTranslation(adoptMatrix(anchor.matrixWorld))
+        const meshWorld = scaleTranslation(adoptMatrix(mesh.matrixWorld))
+        const localToAnchor = anchorWorld.clone().invert().multiply(meshWorld)
+        const anchorInverseBind = pruned.skeleton.boneInverses[prunedIndex]
+        const anchorRestWorld = anchorInverseBind.clone().invert()
+        const bindTransform = anchorRestWorld.multiply(localToAnchor)
+        const geometry = prepareBoneRigidGeometry(mesh, bindTransform)
+        bindRigidSkin(geometry, prunedIndex)
+        const material = typeof materialFor === 'function' ? materialFor(mesh, geometry) : mesh.material
+        const rigid = new SkinnedMesh(geometry, material)
+        rigid.name = mesh.name || 'mesh'
+        scene.add(rigid)
+        rigid.bind(pruned.skeleton, new Matrix4())
+        continue
+      }
     }
 
     const geometry = prepareWorldRigidGeometry(mesh)
     const material = typeof materialFor === 'function' ? materialFor(mesh, geometry) : mesh.material
     const rigid = new Mesh(geometry, material)
     rigid.name = mesh.name || 'mesh'
-    group.add(rigid)
+    scene.add(rigid)
   }
 
-  group.updateMatrixWorld(true)
-  return group
+  scene.updateMatrixWorld(true)
+  return scene
 }
