@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { EXPORT_ORIENTATION, decodeSkinWeight } from '../src/utils.js'
 import { encodePng } from '../src/png.js'
-import { cropAtlasPixels, materialFromHost, remapPhysicalPixels, resetTextureCache } from '../src/textures.js'
+import { bakeEyeTextures, cropAtlasPixels, materialFromHost, remapPhysicalPixels, resetTextureCache } from '../src/textures.js'
 import { loadImage, createCanvas } from 'canvas'
 import '../src/herosaver.js'
 
@@ -760,6 +760,79 @@ describe('glTF attribute counts', () => {
     layered.material = { type: 'ShaderMaterial', uniforms: { l0_colorMap: { value: texture } } }
     const layeredMaterial = materialFromHost(layered, layered.geometry)
     expect(layeredMaterial.map).toBeTruthy()
+  })
+
+  it('bakes procedural eye uniforms into sclera, iris, pupil, and glow', () => {
+    const sclera = new Uint8Array(4 * 4 * 4)
+    const iris = new Uint8Array(8 * 8 * 4)
+    for (let i = 0; i < 4 * 4; i++) {
+      sclera[i * 4] = 0
+      sclera[i * 4 + 3] = 255
+    }
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        const i = (y * 8 + x) * 4
+        if (y < 4) {
+          iris[i] = 128
+          iris[i + 3] = 255
+        } else {
+          iris[i] = 128
+          iris[i + 3] = (x >= 3 && x <= 4 && y >= 5 && y <= 6) ? 255 : 128
+        }
+      }
+    }
+    const scleraTexture = new THREE.DataTexture(sclera, 4, 4)
+    const irisTexture = new THREE.DataTexture(iris, 8, 8)
+    scleraTexture.needsUpdate = true
+    irisTexture.needsUpdate = true
+    const host = {
+      uniforms: {
+        irisAndDistanceTexture: { value: irisTexture },
+        scleraTexture: { value: scleraTexture },
+        irisSize: { value: 0.35 },
+        irisRotate: { value: 0 },
+        limbus: { value: 0.18 },
+        iris0: { value: { x: 0.1, y: 0.2, z: 0.8 } },
+        iris1: { value: { x: 0.15, y: 0.55, z: 0.2 } },
+        iris2: { value: { x: 0.05, y: 0.1, z: 0.05 } },
+        sclera0: { value: { x: 0.92, y: 0.9, z: 0.84 } },
+        sclera1: { value: { x: 0.7, y: 0.7, z: 0.7 } },
+        sclera2: { value: { x: 0.4, y: 0.4, z: 0.4 } },
+        pupil: { value: { x: 0.02, y: 0.02, z: 0.02 } },
+        eyeGlow: { value: 0.8 },
+        scleraGlow: { value: 0 },
+        pupilGlow: { value: 0 }
+      }
+    }
+    const baked = bakeEyeTextures(host)
+    expect(baked.map.width).toBe(512)
+    expect(baked.emissive).toBeTruthy()
+    const pixel = (px, py) => {
+      const i = (py * 512 + px) * 4
+      return [baked.map.rgba[i], baked.map.rgba[i + 1], baked.map.rgba[i + 2]]
+    }
+    const scleraPixel = pixel(20, 20)
+    const irisPixel = pixel(256, 317)
+    const pupilPixel = pixel(256, 256)
+    expect(scleraPixel[0]).toBeGreaterThan(200)
+    expect(pupilPixel[0]).toBeLessThan(20)
+    expect(irisPixel[1]).toBeGreaterThan(irisPixel[0])
+    expect(irisPixel[1]).toBeGreaterThan(pupilPixel[1])
+    const glow = baked.emissive.rgba
+    let glowSum = 0
+    for (let i = 0; i < glow.length; i += 4) glowSum += glow[i] + glow[i + 1] + glow[i + 2]
+    expect(glowSum).toBeGreaterThan(0)
+
+    const mesh = triangle('eyeR')
+    mesh.material = host
+    const material = materialFromHost(mesh, mesh.geometry)
+    expect(material.map).toBeTruthy()
+    expect(material.map.flipY).toBe(true)
+    expect(material.map.wrapS).toBe(THREE.ClampToEdgeWrapping)
+    expect(material.emissiveMap).toBeTruthy()
+    expect(material.roughness).toBeCloseTo(0.12, 5)
+    expect(material.metalness).toBe(0)
+    expect(material.roughnessMap).toBeFalsy()
   })
 
   it('writes a PNG whose pixels round-trip', () => {

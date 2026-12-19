@@ -420,6 +420,184 @@ function pixelsToCanvas (pixels) {
   return canvas
 }
 
+function clamp01 (value) {
+  return Math.min(1, Math.max(0, value))
+}
+
+function smoothstep (edge0, edge1, value) {
+  const t = clamp01((value - edge0) / (edge1 - edge0))
+  return t * t * (3 - 2 * t)
+}
+
+function uniformValue (material, name) {
+  const uniforms = material && material.uniforms
+  const entry = uniforms && uniforms[name]
+  if (!entry) return undefined
+  return entry.value !== undefined ? entry.value : entry
+}
+
+function uniformFloat (material, name, fallback) {
+  const value = Number(uniformValue(material, name))
+  return Number.isFinite(value) ? value : fallback
+}
+
+function uniformVec3 (material, name, fallback) {
+  const value = uniformValue(material, name)
+  if (!value) return fallback.slice()
+  const r = value.x != null ? value.x : value[0]
+  const g = value.y != null ? value.y : value[1]
+  const b = value.z != null ? value.z : value[2]
+  if (![r, g, b].every(Number.isFinite)) return fallback.slice()
+  return [r, g, b]
+}
+
+// texturePixels is top-down: row 0 is v = 1. WebGL v = 0 is the last row.
+export function sampleBilinear (pixels, u, v) {
+  const width = pixels.width
+  const height = pixels.height
+  const fx = clamp01(u) * (width - 1)
+  const fy = (1 - clamp01(v)) * (height - 1)
+  const x0 = Math.floor(fx)
+  const y0 = Math.floor(fy)
+  const x1 = Math.min(width - 1, x0 + 1)
+  const y1 = Math.min(height - 1, y0 + 1)
+  const tx = fx - x0
+  const ty = fy - y0
+  const out = [0, 0, 0, 0]
+  for (let c = 0; c < 4; c++) {
+    const p00 = pixels.rgba[(y0 * width + x0) * 4 + c]
+    const p10 = pixels.rgba[(y0 * width + x1) * 4 + c]
+    const p01 = pixels.rgba[(y1 * width + x0) * 4 + c]
+    const p11 = pixels.rgba[(y1 * width + x1) * 4 + c]
+    const top = p00 + (p10 - p00) * tx
+    const bottom = p01 + (p11 - p01) * tx
+    out[c] = (top + (bottom - top) * ty) / 255
+  }
+  return out
+}
+
+function mix3 (a, b, t) {
+  return [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t
+  ]
+}
+
+function scale3 (color, scale) {
+  return [color[0] * scale, color[1] * scale, color[2] * scale]
+}
+
+function addScaled3 (target, color, scale) {
+  target[0] += color[0] * scale
+  target[1] += color[1] * scale
+  target[2] += color[2] * scale
+}
+
+export function isProceduralEye (host) {
+  const uniforms = host && host.uniforms
+  return !!(uniforms && uniforms.irisAndDistanceTexture && (uniforms.iris0 || uniforms.sclera0))
+}
+
+// Bake Hero Forge's procedural eye shader into a 512×512 sRGB texture.
+export function bakeEyeTextures (host) {
+  if (!isProceduralEye(host)) return null
+  const scleraPixels = texturePixels(uniformTexture(host, 'scleraTexture'))
+  const irisPixels = texturePixels(uniformTexture(host, 'irisAndDistanceTexture'))
+  const irisSize = Math.max(uniformFloat(host, 'irisSize', 0.35), 1e-3)
+  const irisRotate = uniformFloat(host, 'irisRotate', 0)
+  const limbus = uniformFloat(host, 'limbus', 0.18)
+  const iris0 = uniformVec3(host, 'iris0', [0, 0, 0])
+  const iris1 = uniformVec3(host, 'iris1', [0, 0, 0])
+  const iris2 = uniformVec3(host, 'iris2', [0, 0, 0])
+  const sclera0 = uniformVec3(host, 'sclera0', [1, 1, 1])
+  const sclera1 = uniformVec3(host, 'sclera1', [1, 1, 1])
+  const sclera2 = uniformVec3(host, 'sclera2', [1, 1, 1])
+  const pupil = uniformVec3(host, 'pupil', [0, 0, 0])
+  const eyeGlow = uniformFloat(host, 'eyeGlow', 0)
+  const scleraGlow = uniformFloat(host, 'scleraGlow', 0)
+  const pupilGlow = uniformFloat(host, 'pupilGlow', 0)
+  const glow = eyeGlow > 0 || scleraGlow > 0 || pupilGlow > 0
+  const size = 512
+  const map = new Uint8Array(size * size * 4)
+  const emissive = glow ? new Uint8Array(size * size * 4) : null
+  const sinR = Math.sin(irisRotate)
+  const cosR = Math.cos(irisRotate)
+  const limbusClamp = Math.max(limbus, 1e-3)
+
+  for (let py = 0; py < size; py++) {
+    for (let px = 0; px < size; px++) {
+      const u = (px + 0.5) / size
+      const v = 1 - (py + 0.5) / size
+      const tS = scleraPixels ? sampleBilinear(scleraPixels, u, v)[0] : 1
+      const sw0 = clamp01(1 - 2 * tS)
+      const sw1 = clamp01(1 - Math.abs(-2 * tS + 1))
+      const sw2 = clamp01(2 * tS - 1)
+      const eyeColor = [0, 0, 0]
+      addScaled3(eyeColor, sclera0, sw0)
+      addScaled3(eyeColor, sclera1, sw1)
+      addScaled3(eyeColor, sclera2, sw2)
+
+      let irisMask = 0
+      let pupilMask = 0
+      const dx = u - 0.5
+      const dy = v - 0.5
+      const iu = (cosR * dx + sinR * dy) / irisSize + 0.5
+      const iv = (-sinR * dx + cosR * dy) / irisSize + 0.5
+      if (irisPixels && iu > 0 && iu < 1 && iv > 0 && iv < 1) {
+        const irisRamp = sampleBilinear(irisPixels, iu, iv * 0.5)
+        const irisDist = sampleBilinear(irisPixels, iu, iv * 0.5 + 0.5)
+        const radius = 1 - irisDist[0] * 2
+        let irisA = irisRamp[3]
+        if (irisA > 0.55) {
+          eyeColor[0] = pupil[0]
+          eyeColor[1] = pupil[1]
+          eyeColor[2] = pupil[2]
+        }
+        irisMask = Math.min(irisA * 2, 1)
+        irisA = clamp01(1 - Math.abs(1 - 2 * irisA))
+        const limbusBlend = clamp01(1 + (radius - 1) / limbusClamp)
+        const limbusShadow = clamp01(1 + (radius - 1) / (2 * limbusClamp))
+        irisA *= 1 - limbusBlend
+        irisMask *= 1 - limbusBlend
+        pupilMask = smoothstep(0.55, 0.6, irisRamp[3]) * (1 - limbusBlend)
+        const tI = irisRamp[0]
+        const iw0 = clamp01(1 - 2 * tI)
+        const iw1 = clamp01(1 - Math.abs(-2 * tI + 1))
+        const iw2 = clamp01(2 * tI - 1)
+        const irisColor = [0, 0, 0]
+        addScaled3(irisColor, iris0, iw0)
+        addScaled3(irisColor, iris1, iw1)
+        addScaled3(irisColor, iris2, iw2)
+        const shadedIris = scale3(irisColor, 1 - limbusShadow)
+        const mixed = mix3(eyeColor, shadedIris, irisA)
+        eyeColor[0] = mixed[0]
+        eyeColor[1] = mixed[1]
+        eyeColor[2] = mixed[2]
+      }
+
+      const offset = (py * size + px) * 4
+      map[offset] = Math.round(clamp01(eyeColor[0]) * 255)
+      map[offset + 1] = Math.round(clamp01(eyeColor[1]) * 255)
+      map[offset + 2] = Math.round(clamp01(eyeColor[2]) * 255)
+      map[offset + 3] = 255
+      if (emissive) {
+        const glowMix = scleraGlow + (eyeGlow - scleraGlow) * irisMask
+        const glowAmount = glowMix + (pupilGlow - glowMix) * pupilMask
+        emissive[offset] = Math.round(clamp01(eyeColor[0] * glowAmount) * 255)
+        emissive[offset + 1] = Math.round(clamp01(eyeColor[1] * glowAmount) * 255)
+        emissive[offset + 2] = Math.round(clamp01(eyeColor[2] * glowAmount) * 255)
+        emissive[offset + 3] = 255
+      }
+    }
+  }
+
+  return {
+    map: { rgba: map, width: size, height: size },
+    emissive: emissive ? { rgba: emissive, width: size, height: size } : null
+  }
+}
+
 function canvasTexture (pixels, colorSpace) {
   if (!pixels) return null
   const canvas = pixelsToCanvas(pixels)
@@ -447,6 +625,7 @@ export function materialFromHost (mesh, geometry) {
   exportedMeshes++
   if (!host) return material
 
+  const eyeBake = bakeEyeTextures(host)
   const colorMap = uniformTexture(host, 'colorAtlasMap') || uniformTexture(host, 'colorMap') || uniformTexture(host, 'l0_colorMap') || uniformTexture(host, 'map') || host.map
   const normalMap = uniformTexture(host, 'normalMap') || host.normalMap
   const physicalMap = uniformTexture(host, 'physicalAtlasMap')
@@ -454,9 +633,17 @@ export function materialFromHost (mesh, geometry) {
   const occlusionMap = uniformTexture(host, 'occlusionMap') || host.aoMap
   const rect = uniformVector(host, 'uvPosScl')
 
-  const albedoPixels = atlasPixels(colorMap, rect)
+  const albedoPixels = eyeBake ? null : atlasPixels(colorMap, rect)
   const oneByOne = albedoPixels && albedoPixels.width === 1 && albedoPixels.height === 1
-  if (oneByOne && albedoPixels.rgba[3] > 0) {
+  if (eyeBake) {
+    const eyeMap = canvasTexture(eyeBake.map, SRGBColorSpace)
+    if (eyeMap) {
+      material.map = eyeMap
+      exportedColorMaps++
+    }
+    material.roughness = 0.12
+    material.metalness = 0
+  } else if (oneByOne && albedoPixels.rgba[3] > 0) {
     material.color.setRGB(albedoPixels.rgba[0] / 255, albedoPixels.rgba[1] / 255, albedoPixels.rgba[2] / 255)
   } else if (albedoPixels && !isBlankPixels(albedoPixels) && !(albedoPixels.width === 1 && albedoPixels.height === 1)) {
     const albedo = canvasTexture(albedoPixels, SRGBColorSpace)
@@ -474,7 +661,7 @@ export function materialFromHost (mesh, geometry) {
   }
   const normal = canvasTexture(texturePixels(normalMap), NoColorSpace)
   if (normal) material.normalMap = normal
-  const physicalPixels = atlasPixels(physicalMap, rect)
+  const physicalPixels = eyeBake ? null : atlasPixels(physicalMap, rect)
   const physicalPlaceholder = !physicalPixels || (physicalPixels.width === 1 && physicalPixels.height === 1) || isAllZeroPixels(physicalPixels)
   const physical = physicalPlaceholder ? null : canvasTexture(remapPhysicalPixels(physicalPixels), NoColorSpace)
   if (physical) {
@@ -483,8 +670,10 @@ export function materialFromHost (mesh, geometry) {
     material.roughness = 1
     material.metalness = 1
   }
-  const emissivePixels = atlasPixels(emissiveMap, rect)
-  const emissive = hasEmissivePixels(emissivePixels) ? canvasTexture(emissivePixels, SRGBColorSpace) : null
+  const emissivePixels = eyeBake ? (eyeBake.emissive) : atlasPixels(emissiveMap, rect)
+  const emissive = eyeBake
+    ? (eyeBake.emissive ? canvasTexture(eyeBake.emissive, SRGBColorSpace) : null)
+    : (hasEmissivePixels(emissivePixels) ? canvasTexture(emissivePixels, SRGBColorSpace) : null)
   if (emissive) {
     material.emissiveMap = emissive
     material.emissive.set(0xffffff)
