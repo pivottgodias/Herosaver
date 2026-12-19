@@ -1,4 +1,4 @@
-import { MeshBasicMaterial, Group, Mesh, Matrix4, Vector3, BufferGeometry, BufferAttribute } from 'three'
+import { MeshBasicMaterial, Group, Mesh, Matrix3, Matrix4, Vector3, BufferGeometry, BufferAttribute } from 'three'
 import { LoopSubdivision } from 'three-subdivide/src/index.js'
 
 // Loop subdivision iterations above this freeze a tab on a real character mesh.
@@ -21,6 +21,10 @@ const _skinned = new Vector3()
 const _temp = new Vector3()
 const _boneMatrix = new Matrix4()
 const _identity = new Matrix4()
+const _normal = new Vector3()
+const _skinnedNormal = new Vector3()
+const _tempNormal = new Vector3()
+const _normalMatrix = new Matrix3()
 
 function missing (detail) {
   const message = `Herosaver: ${detail} Run this on a page where the character viewer has created window.CK.`
@@ -145,7 +149,7 @@ function stringList (value) {
 }
 
 function bakeAttributeName (name, foreign) {
-  if (name === 'position' || name === 'uv' || name === 'uv1' || name === 'uv2') return true
+  if (name === 'position' || name === 'normal' || name === 'uv' || name === 'uv1' || name === 'uv2') return true
   if (name === 'skinIndex' || name === 'skinWeight') return true
   if (/^skin\d+$/.test(name) || /^morphTarget\d+$/.test(name) || /^morphPacked\d+$/.test(name)) return true
   const lists = [foreign.skinNames, foreign.skinIndexNames, foreign.skinWeightNames]
@@ -255,7 +259,15 @@ function mirror (geometry) {
       attr.needsUpdate = true
     }
   }
+  source.deleteAttribute('normal')
   return source
+}
+
+function transformNormal (normal, matrix) {
+  _normalMatrix.getNormalMatrix(matrix)
+  normal.applyMatrix3(_normalMatrix)
+  if (normal.lengthSq() > 0) normal.normalize()
+  return normal
 }
 
 // Viewer morphs are offsets added on top of the base vertex (what this tool has
@@ -377,6 +389,42 @@ function bakeWeightedSkin (mesh, geometry, sets, useBindMatrix) {
       _vertex.copy(_skinned).applyMatrix4(bindInverse)
     }
     position.setXYZ(i, _vertex.x, _vertex.y, _vertex.z)
+
+    const normals = geometry.getAttribute('normal')
+    if (normals) {
+      if (totalWeight === 0) {
+        _normal.fromBufferAttribute(normals, i)
+        transformNormal(_normal, worldMatrix)
+      } else {
+        _normal.fromBufferAttribute(normals, i)
+        transformNormal(_normal, bindMatrix)
+        _skinnedNormal.set(0, 0, 0)
+        for (let s = 0; s < sets.length; s++) {
+          const set = sets[s]
+          const indices = geometry.getAttribute(set.index)
+          const weights = geometry.getAttribute(set.weight)
+          if (!indices || !weights) continue
+          const limit = Math.min(4, indices.itemSize || 0, weights.itemSize || 0)
+          for (let k = 0; k < limit; k++) {
+            const weight = weights.getComponent(i, k)
+            if (!weight) continue
+            const boneIndex = indices.getComponent(i, k) | 0
+            const boneMatrix = boneMatrices[boneIndex]
+            const inverseMatrix = inverseMatrices[boneIndex]
+            if (!boneMatrix || !inverseMatrix) continue
+            _boneMatrix.multiplyMatrices(boneMatrix, inverseMatrix)
+            _tempNormal.copy(_normal)
+            transformNormal(_tempNormal, _boneMatrix)
+            _skinnedNormal.addScaledVector(_tempNormal, weight)
+          }
+        }
+        _skinnedNormal.multiplyScalar(1 / totalWeight)
+        transformNormal(_skinnedNormal, bindInverse)
+        _normal.copy(_skinnedNormal)
+      }
+      normals.setXYZ(i, _normal.x, _normal.y, _normal.z)
+      normals.needsUpdate = true
+    }
   }
   position.needsUpdate = true
 }
@@ -503,6 +551,38 @@ function bakePackedSkin (mesh, geometry, names) {
       _vertex.copy(_skinned).applyMatrix4(bind.bindInverse).applyMatrix4(bind.worldMatrix)
     }
     position.setXYZ(i, _vertex.x, _vertex.y, _vertex.z)
+
+    const normals = geometry.getAttribute('normal')
+    if (normals) {
+      if (skinSum === 0) {
+        _normal.fromBufferAttribute(normals, i)
+        transformNormal(_normal, bind.worldMatrix)
+      } else {
+        _normal.fromBufferAttribute(normals, i)
+        transformNormal(_normal, bind.bindMatrix)
+        _skinnedNormal.set(0, 0, 0)
+        for (let a = 0; a < attrs.length; a++) {
+          const attr = attrs[a]
+          const pairs = Math.floor((attr.itemSize || 0) / 2)
+          for (let p = 0; p < pairs; p++) {
+            const boneIndex = Math.round(attr.getComponent(i, p * 2))
+            const weight = decodeSkinWeight(attr.getComponent(i, p * 2 + 1))
+            if (!weight) continue
+            const boneMatrix = boneMatrixAt(skeleton, boneIndex, boneMatrices, cache)
+            if (!boneMatrix) continue
+            _tempNormal.copy(_normal)
+            transformNormal(_tempNormal, boneMatrix)
+            _skinnedNormal.addScaledVector(_tempNormal, weight)
+          }
+        }
+        _skinnedNormal.multiplyScalar(1 / skinSum)
+        transformNormal(_skinnedNormal, bind.bindInverse)
+        transformNormal(_skinnedNormal, bind.worldMatrix)
+        _normal.copy(_skinnedNormal)
+      }
+      normals.setXYZ(i, _normal.x, _normal.y, _normal.z)
+      normals.needsUpdate = true
+    }
   }
   position.needsUpdate = true
 }
@@ -624,10 +704,59 @@ function compactGeometry (geometry) {
   return geometry
 }
 
+// UV seams duplicate vertices at the same position. Averaging nearby normals
+// across those duplicates removes the hard shading crease without flattening
+// sharp edges such as the base rim.
+export function weldSmoothNormals (geometry) {
+  const position = geometry.getAttribute('position')
+  const normal = geometry.getAttribute('normal')
+  if (!position || !normal || normal.count !== position.count) return geometry
+  const groups = new Map()
+  for (let i = 0; i < position.count; i++) {
+    const key = Math.round(position.getX(i) * 1e4) + ',' + Math.round(position.getY(i) * 1e4) + ',' + Math.round(position.getZ(i) * 1e4)
+    let group = groups.get(key)
+    if (!group) {
+      group = []
+      groups.set(key, group)
+    }
+    group.push(i)
+  }
+  const welded = new Float32Array(normal.count * 3)
+  for (const group of groups.values()) {
+    for (let g = 0; g < group.length; g++) {
+      const i = group[g]
+      const ix = normal.getX(i)
+      const iy = normal.getY(i)
+      const iz = normal.getZ(i)
+      let ax = 0
+      let ay = 0
+      let az = 0
+      for (let h = 0; h < group.length; h++) {
+        const j = group[h]
+        const jx = normal.getX(j)
+        const jy = normal.getY(j)
+        const jz = normal.getZ(j)
+        if (ix * jx + iy * jy + iz * jz > 0.35) {
+          ax += jx
+          ay += jy
+          az += jz
+        }
+      }
+      const length = Math.hypot(ax, ay, az) || 1
+      welded[i * 3] = ax / length
+      welded[i * 3 + 1] = ay / length
+      welded[i * 3 + 2] = az / length
+    }
+  }
+  normal.array.set(welded)
+  normal.needsUpdate = true
+  return geometry
+}
+
 function finalizeGeometry (geometry) {
   const position = geometry.getAttribute('position')
   const vertexCount = position ? position.count : 0
-  const keep = new Set(['position', 'uv', 'uv1', 'uv2'])
+  const keep = new Set(['position', 'normal', 'uv', 'uv1', 'uv2'])
   for (const name of Object.keys(geometry.attributes)) {
     const attr = geometry.attributes[name]
     if (!keep.has(name) || attr.isInstancedBufferAttribute || (vertexCount && attr.count !== vertexCount)) {
@@ -636,7 +765,11 @@ function finalizeGeometry (geometry) {
   }
   geometry.morphAttributes = {}
   geometry.morphTargetsRelative = false
-  geometry.computeVertexNormals()
+  const normal = geometry.getAttribute('normal')
+  if (!normal || (vertexCount && normal.count !== vertexCount)) {
+    geometry.computeVertexNormals()
+    weldSmoothNormals(geometry)
+  }
   return compactGeometry(geometry)
 }
 

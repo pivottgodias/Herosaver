@@ -7,7 +7,8 @@ import {
   getCharacter,
   getName,
   resolveSubdivisions,
-  subdivide
+  subdivide,
+  weldSmoothNormals
 } from '../src/utils.js'
 import '../src/herosaver.js'
 
@@ -458,6 +459,49 @@ describe('file exporters', () => {
     window.saveStl()
     const stl = await lastText()
     expect(stl).not.toMatch(/299510|308140|293540/)
+  })
+
+  it('keeps authored smooth normals through the export orientation', async () => {
+    const mesh = triangleMesh('body')
+    mesh.geometry.setAttribute('normal', new THREE.Float32BufferAttribute([
+      0, 1, 0,
+      0, 1, 0,
+      0, 1, 0
+    ], 3))
+    makeCharacter([mesh], { name: 'Normals' })
+    await window.saveGlb()
+    const bytes = await lastBytes()
+    const jsonLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(12, true)
+    const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)))
+    const accessor = json.accessors[json.meshes[0].primitives[0].attributes.NORMAL]
+    const view = json.bufferViews[accessor.bufferView]
+    const binStart = 20 + jsonLength + 8
+    const normals = new Float32Array(bytes.buffer, bytes.byteOffset + binStart + (view.byteOffset || 0) + (accessor.byteOffset || 0), accessor.count * 3)
+    // Authored (0, 1, 0) rotated +90 degrees around X becomes (0, 0, 1).
+    // Recomputed face normals for this triangle would be (0, -1, 0) after the same rotation.
+    expect(normals[0]).toBeCloseTo(0, 4)
+    expect(normals[1]).toBeCloseTo(0, 4)
+    expect(normals[2]).toBeCloseTo(1, 4)
+  })
+
+  it('weld-smooths normals across coincident UV seam vertices', () => {
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute([
+      0, 0, 0,
+      0, 0, 0,
+      0, 0, 0
+    ], 3))
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute([
+      1, 0, 0,
+      0.8, 0.2, 0,
+      -1, 0, 0
+    ], 3))
+    weldSmoothNormals(geometry)
+    const normal = geometry.getAttribute('normal')
+    expect(normal.getX(0)).toBeCloseTo(normal.getX(1), 5)
+    expect(normal.getY(0)).toBeCloseTo(normal.getY(1), 5)
+    expect(normal.getX(2)).toBeCloseTo(-1, 5)
+    expect(normal.getY(2)).toBeCloseTo(0, 5)
   })
 })
 

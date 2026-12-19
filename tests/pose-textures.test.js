@@ -738,6 +738,28 @@ describe('glTF attribute counts', () => {
     expect(material.aoMap.flipY).toBe(true)
     expect(material.aoMap.channel).toBe(0)
     expect(mesh.geometry.getAttribute('uv2')).toBeUndefined()
+    expect(material.map.wrapS).toBe(THREE.ClampToEdgeWrapping)
+    expect(material.map.wrapT).toBe(THREE.ClampToEdgeWrapping)
+  })
+
+  it('reads eye color from colorMap and l0_colorMap when the atlas uniform is absent', () => {
+    const texture = new THREE.DataTexture(new Uint8Array([
+      255, 0, 0, 255,
+      0, 255, 0, 255,
+      0, 0, 255, 255,
+      255, 255, 0, 255
+    ]), 2, 2)
+    texture.needsUpdate = true
+    const colorMapMesh = triangle('eyeR')
+    colorMapMesh.material = { type: 'ShaderMaterial', uniforms: { colorMap: { value: texture } } }
+    const colorMapMaterial = materialFromHost(colorMapMesh, colorMapMesh.geometry)
+    expect(colorMapMaterial.map).toBeTruthy()
+    expect(colorMapMaterial.map.wrapS).toBe(THREE.ClampToEdgeWrapping)
+
+    const layered = triangle('eyeL')
+    layered.material = { type: 'ShaderMaterial', uniforms: { l0_colorMap: { value: texture } } }
+    const layeredMaterial = materialFromHost(layered, layered.geometry)
+    expect(layeredMaterial.map).toBeTruthy()
   })
 
   it('writes a PNG whose pixels round-trip', () => {

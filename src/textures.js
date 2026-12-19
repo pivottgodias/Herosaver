@@ -1,5 +1,6 @@
 import {
   CanvasTexture,
+  ClampToEdgeWrapping,
   MeshStandardMaterial,
   SRGBColorSpace,
   NoColorSpace
@@ -88,11 +89,38 @@ function targetsFromBake (bake) {
 
 function collectTargets (targets, list) {
   if (!targets) return
+  if (typeof targets.values === 'function' && typeof targets.get === 'function') {
+    for (const value of targets.values()) collectTargets(value, list)
+    return
+  }
   const values = Array.isArray(targets) ? targets : Object.keys(targets).map(key => targets[key])
   for (const target of values) {
     if (!target) continue
     if (Array.isArray(target)) collectTargets(target, list)
     else list.push(target)
+  }
+}
+
+function looksLikeRenderTarget (value) {
+  return !!(value && (value.isWebGLRenderTarget || (value.texture && value.width && value.height)))
+}
+
+function scanRenderTargets (root, depth, seen, list) {
+  if (!root || depth < 0 || typeof root !== 'object' || seen.has(root)) return
+  seen.add(root)
+  if (looksLikeRenderTarget(root)) {
+    list.push(root)
+    return
+  }
+  if (typeof root.values === 'function' && typeof root.get === 'function') {
+    for (const value of root.values()) scanRenderTargets(value, depth - 1, seen, list)
+    return
+  }
+  const keys = Object.keys(root)
+  for (let i = 0; i < keys.length && i < 40; i++) {
+    let child
+    try { child = root[keys[i]] } catch { continue }
+    scanRenderTargets(child, depth - 1, seen, list)
   }
 }
 
@@ -104,8 +132,16 @@ function findRenderTarget (texture) {
   const list = []
   collectTargets(targetsFromBake(ck && ck.character && ck.character.display && ck.character.display.colorBake), list)
   collectTargets(targetsFromBake(ck && (ck.ColorBake || ck.colorBake)), list)
-  const faceTargets = ck && ck.character && ck.character.display && ck.character.display.customFaceRenderTargets
+  const display = ck && ck.character && ck.character.display
+  const faceTargets = display && display.customFaceRenderTargets
   if (faceTargets) collectTargets(faceTargets, list)
+  const blended = display && display._blendedNormalMaps
+  if (blended && typeof blended.values === 'function') {
+    for (const value of blended.values()) {
+      if (value && value.normalMapBlendedTarget) list.push(value.normalMapBlendedTarget)
+    }
+  }
+  if (display) scanRenderTargets(display, 3, new Set(), list)
   for (const target of list) {
     if (!target) continue
     if (target === texture || target.texture === texture) return target
@@ -392,6 +428,8 @@ function canvasTexture (pixels, colorSpace) {
   // Canvases are top-down. GLTFExporter flips the image only when flipY is true,
   // which matches glTF's v = 0 at the top. FBX keeps the top-down PNG separately.
   texture.flipY = true
+  texture.wrapS = ClampToEdgeWrapping
+  texture.wrapT = ClampToEdgeWrapping
   texture.colorSpace = colorSpace
   texture.needsUpdate = true
   texture.herosaverPng = encodePng(pixels.rgba, pixels.width, pixels.height)
@@ -409,10 +447,10 @@ export function materialFromHost (mesh, geometry) {
   exportedMeshes++
   if (!host) return material
 
-  const colorMap = uniformTexture(host, 'colorAtlasMap') || host.map
+  const colorMap = uniformTexture(host, 'colorAtlasMap') || uniformTexture(host, 'colorMap') || uniformTexture(host, 'l0_colorMap') || uniformTexture(host, 'map') || host.map
   const normalMap = uniformTexture(host, 'normalMap') || host.normalMap
   const physicalMap = uniformTexture(host, 'physicalAtlasMap')
-  const emissiveMap = uniformTexture(host, 'emissiveAtlasMap') || host.emissiveMap
+  const emissiveMap = uniformTexture(host, 'emissiveAtlasMap') || uniformTexture(host, 'emissiveMap') || host.emissiveMap
   const occlusionMap = uniformTexture(host, 'occlusionMap') || host.aoMap
   const rect = uniformVector(host, 'uvPosScl')
 
@@ -455,6 +493,19 @@ export function materialFromHost (mesh, geometry) {
   if (occlusion) {
     occlusion.channel = 0
     material.aoMap = occlusion
+  }
+
+  if (mesh && /eye/i.test(mesh.name || '') && !material.map) {
+    const uniforms = host.uniforms || {}
+    const keys = Object.keys(uniforms)
+    const colors = {}
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]
+      if (!/color|iris|sclera|pupil/i.test(key)) continue
+      const value = uniforms[key] && (uniforms[key].value !== undefined ? uniforms[key].value : uniforms[key])
+      colors[key] = value && value.isTexture ? (value.name || value.uuid || 'texture') : value
+    }
+    console.log('Herosaver: eye mesh has no color map.', mesh.name, host.type || host.constructor && host.constructor.name, keys.join(','), colors)
   }
 
   material.vertexColors = false
