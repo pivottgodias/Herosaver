@@ -9,44 +9,54 @@ import {
   Uint16BufferAttribute
 } from 'three'
 import {
-  Y_UP_ORIENTATION,
   adoptGeometry,
   adoptMatrix,
   bakeMorphTargets,
   compactGeometry,
+  copyBoneMatrices,
   decodeSkinWeight,
   finalizeGeometry,
   hasPositionData,
+  matrixFromHeroForgeBone,
   packedSkinNames,
   refreshPose,
   weldSmoothNormals
 } from './utils.js'
 
-const EXPORT_SCALE = 10
-
-function readNumber (value, fallback = 0) {
-  const number = Number(value)
-  return Number.isFinite(number) ? number : fallback
-}
-
-function readVec (source, key, size) {
-  const value = source && source[key]
-  const out = []
-  const names = ['x', 'y', 'z', 'w']
-  for (let i = 0; i < size; i++) out.push(readNumber(value && (value[names[i]] != null ? value[names[i]] : value[i]), i === 3 ? 1 : 0))
-  return out
-}
+// Rigged glTF is authored in meters. A Hero Forge human is about 3.3 units tall.
+export const RIG_EXPORT_SCALE = 0.5
 
 function isBone (object) {
   return !!(object && (object.isBone || object.type === 'Bone'))
 }
 
-function scaleTranslation (matrix) {
+function scaleTranslation (matrix, scale = RIG_EXPORT_SCALE) {
   const scaled = matrix.clone()
-  scaled.elements[12] *= EXPORT_SCALE
-  scaled.elements[13] *= EXPORT_SCALE
-  scaled.elements[14] *= EXPORT_SCALE
+  scaled.elements[12] *= scale
+  scaled.elements[13] *= scale
+  scaled.elements[14] *= scale
   return scaled
+}
+
+function skinMatrixFor (skeleton, boneIndex, boneMatrices) {
+  if (boneMatrices && boneMatrices.length >= (boneIndex + 1) * 16) {
+    return matrixFromHeroForgeBone(boneMatrices, boneIndex * 16)
+  }
+  const bone = skeleton.bones[boneIndex]
+  const inverse = skeleton.boneInverses && skeleton.boneInverses[boneIndex]
+  if (bone && inverse) {
+    return new Matrix4().multiplyMatrices(adoptMatrix(bone.matrixWorld), adoptMatrix(inverse))
+  }
+  return new Matrix4()
+}
+
+function keptParentBone (bone, kept) {
+  let node = bone && bone.parent
+  while (node) {
+    if (kept.has(node)) return node
+    node = node.parent
+  }
+  return null
 }
 
 function influencesForVertex (geometry, index) {
@@ -60,7 +70,7 @@ function influencesForVertex (geometry, index) {
       for (let p = 0; p < pairs; p++) {
         const boneIndex = Math.round(attr.getComponent(index, p * 2))
         const weight = decodeSkinWeight(attr.getComponent(index, p * 2 + 1))
-        if (weight > 0) influences.push({ boneIndex, weight })
+        if (weight > 1e-3) influences.push({ boneIndex, weight })
       }
     }
   }
@@ -70,7 +80,7 @@ function influencesForVertex (geometry, index) {
     const limit = Math.min(4, skinIndex.itemSize || 0, skinWeight.itemSize || 0)
     for (let k = 0; k < limit; k++) {
       const weight = skinWeight.getComponent(index, k)
-      if (weight > 0) influences.push({ boneIndex: skinIndex.getComponent(index, k) | 0, weight })
+      if (weight > 1e-3) influences.push({ boneIndex: skinIndex.getComponent(index, k) | 0, weight })
     }
   }
   influences.sort((a, b) => b.weight - a.weight)
@@ -98,10 +108,10 @@ function parentBone (mesh, boneSet) {
   return null
 }
 
-function keepBoneChain (bone, kept) {
+function keepBoneChain (bone, kept, boneSet) {
   let node = bone
-  while (node && isBone(node)) {
-    kept.add(node)
+  while (node) {
+    if (boneSet.has(node) || isBone(node)) kept.add(node)
     node = node.parent
   }
 }
@@ -109,13 +119,12 @@ function keepBoneChain (bone, kept) {
 function cloneBone (source) {
   const bone = new Bone()
   bone.name = source.name || 'bone'
-  const position = readVec(source, 'position', 3)
-  const quaternion = readVec(source, 'quaternion', 4)
-  const scale = readVec(source, 'scale', 3)
-  bone.position.set(position[0] * EXPORT_SCALE, position[1] * EXPORT_SCALE, position[2] * EXPORT_SCALE)
-  bone.quaternion.set(quaternion[0], quaternion[1], quaternion[2], quaternion[3])
-  bone.scale.set(scale[0] || 1, scale[1] || 1, scale[2] || 1)
   return bone
+}
+
+function applyLocalMatrix (object, localMatrix) {
+  localMatrix.decompose(object.position, object.quaternion, object.scale)
+  object.updateMatrix()
 }
 
 function writeSkinAttributes (geometry, boneRemap, rootIndex) {
@@ -157,7 +166,7 @@ function prepareSkinnedGeometry (mesh, boneRemap, rootIndex) {
 
   const position = geometry.getAttribute('position')
   for (let i = 0; i < position.count; i++) {
-    position.setXYZ(i, position.getX(i) * EXPORT_SCALE, position.getY(i) * EXPORT_SCALE, position.getZ(i) * EXPORT_SCALE)
+    position.setXYZ(i, position.getX(i) * RIG_EXPORT_SCALE, position.getY(i) * RIG_EXPORT_SCALE, position.getZ(i) * RIG_EXPORT_SCALE)
   }
   position.needsUpdate = true
 
@@ -185,7 +194,7 @@ function prepareSkinnedGeometry (mesh, boneRemap, rootIndex) {
 function prepareBoneRigidGeometry (mesh) {
   const geometry = adoptGeometry(mesh.geometry)
   bakeMorphTargets(mesh, geometry)
-  geometry.applyMatrix4(Y_UP_ORIENTATION)
+  geometry.scale(RIG_EXPORT_SCALE, RIG_EXPORT_SCALE, RIG_EXPORT_SCALE)
   return finalizeGeometry(geometry)
 }
 
@@ -193,7 +202,7 @@ function prepareWorldRigidGeometry (mesh) {
   const geometry = adoptGeometry(mesh.geometry)
   bakeMorphTargets(mesh, geometry)
   geometry.applyMatrix4(adoptMatrix(mesh.matrixWorld))
-  geometry.applyMatrix4(Y_UP_ORIENTATION)
+  geometry.scale(RIG_EXPORT_SCALE, RIG_EXPORT_SCALE, RIG_EXPORT_SCALE)
   return finalizeGeometry(geometry)
 }
 
@@ -223,23 +232,36 @@ export function buildRiggedGroup (character, materialFor) {
         const influences = influencesForVertex(geometry, i)
         for (const influence of influences) {
           const bone = mesh.skeleton.bones[influence.boneIndex]
-          if (bone) keepBoneChain(bone, kept)
+          if (bone) keepBoneChain(bone, kept, boneSet)
         }
       }
     }
     const anchor = parentBone(mesh, boneSet)
-    if (anchor) keepBoneChain(anchor, kept)
+    if (anchor) keepBoneChain(anchor, kept, boneSet)
   }
 
   const clones = new Map()
-  for (const bone of kept) clones.set(bone, cloneBone(bone))
+  const worldScaled = new Map()
+  for (const bone of kept) {
+    clones.set(bone, cloneBone(bone))
+    worldScaled.set(bone, scaleTranslation(adoptMatrix(bone.matrixWorld)))
+  }
   const group = new Group()
   group.name = 'herosaver'
   for (const bone of kept) {
     const clone = clones.get(bone)
-    const parent = bone.parent
+    const parent = keptParentBone(bone, kept)
     if (parent && clones.has(parent)) clones.get(parent).add(clone)
     else group.add(clone)
+  }
+  for (const bone of kept) {
+    const clone = clones.get(bone)
+    const parent = keptParentBone(bone, kept)
+    const world = worldScaled.get(bone)
+    const local = parent && worldScaled.has(parent)
+      ? worldScaled.get(parent).clone().invert().multiply(world)
+      : world.clone()
+    applyLocalMatrix(clone, local)
   }
   group.updateMatrixWorld(true)
 
@@ -249,13 +271,15 @@ export function buildRiggedGroup (character, materialFor) {
     const bones = []
     const inverses = []
     const remap = new Map()
+    const boneMatrices = copyBoneMatrices(hostSkeleton)
     for (let i = 0; i < hostSkeleton.bones.length; i++) {
       const bone = hostSkeleton.bones[i]
       if (!bone || !clones.has(bone)) continue
       remap.set(i, bones.length)
       bones.push(clones.get(bone))
-      const inverse = hostSkeleton.boneInverses && hostSkeleton.boneInverses[i]
-      inverses.push(scaleTranslation(adoptMatrix(inverse)))
+      const skinScaled = scaleTranslation(skinMatrixFor(hostSkeleton, i, boneMatrices))
+      const boneWorld = worldScaled.get(bone) || scaleTranslation(adoptMatrix(bone.matrixWorld))
+      inverses.push(boneWorld.clone().invert().multiply(skinScaled))
     }
     const skeleton = new Skeleton(bones, inverses)
     const record = { skeleton, remap, rootIndex: 0 }
@@ -271,9 +295,8 @@ export function buildRiggedGroup (character, materialFor) {
       const material = typeof materialFor === 'function' ? materialFor(mesh, geometry) : mesh.material
       const skinned = new SkinnedMesh(geometry, material)
       skinned.name = mesh.name || 'mesh'
-      const bindMatrix = scaleTranslation(adoptMatrix(mesh.bindMatrix))
       group.add(skinned)
-      skinned.bind(pruned.skeleton, bindMatrix)
+      skinned.bind(pruned.skeleton, new Matrix4())
       continue
     }
 
@@ -283,13 +306,10 @@ export function buildRiggedGroup (character, materialFor) {
       const material = typeof materialFor === 'function' ? materialFor(mesh, geometry) : mesh.material
       const rigid = new Mesh(geometry, material)
       rigid.name = mesh.name || 'mesh'
-      const position = readVec(mesh, 'position', 3)
-      const quaternion = readVec(mesh, 'quaternion', 4)
-      const scale = readVec(mesh, 'scale', 3)
-      rigid.position.set(position[0] * EXPORT_SCALE, position[1] * EXPORT_SCALE, position[2] * EXPORT_SCALE)
-      rigid.quaternion.set(quaternion[0], quaternion[1], quaternion[2], quaternion[3])
-      rigid.scale.set(scale[0] || 1, scale[1] || 1, scale[2] || 1)
       clones.get(anchor).add(rigid)
+      const meshWorld = scaleTranslation(adoptMatrix(mesh.matrixWorld))
+      const local = worldScaled.get(anchor).clone().invert().multiply(meshWorld)
+      applyLocalMatrix(rigid, local)
       continue
     }
 

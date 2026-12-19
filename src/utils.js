@@ -461,7 +461,7 @@ function copyFloatArray (source) {
   return copy
 }
 
-function copyBoneMatrices (skeleton) {
+export function copyBoneMatrices (skeleton) {
   const fromMatrices = copyFloatArray(skeleton && skeleton.boneMatrices)
   if (fromMatrices) return fromMatrices
   const image = skeleton && skeleton.boneTexture && skeleton.boneTexture.image
@@ -472,7 +472,7 @@ function copyBoneMatrices (skeleton) {
 // [r0, r1, r2, tx,  r3, r4, r5, ty,  r6, r7, r8, tz,  padding].
 // The vertex shader rebuilds columns from those rows. Matrix4.fromArray would
 // read the same floats as column-major and collapse the pose.
-function matrixFromHeroForgeBone (data, offset) {
+export function matrixFromHeroForgeBone (data, offset) {
   return new Matrix4().set(
     data[offset], data[offset + 1], data[offset + 2], data[offset + 3],
     data[offset + 4], data[offset + 5], data[offset + 6], data[offset + 7],
