@@ -2,13 +2,14 @@ import { STLExporter } from 'three/addons/exporters/STLExporter.js'
 import { OBJExporter } from 'three/addons/exporters/OBJExporter.js'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { getCharacter, getName, process } from './utils.js'
-import { materialFromHost } from './textures.js'
+import { materialFromHost, resetTextureCache } from './textures.js'
 import { exportFbx } from './fbx.js'
 import { saveBlob } from './download.js'
 
 function characterGroup (subdivisions, materials) {
   const character = getCharacter()
   const mirrored = !!(character.data && character.data.mirroredPose)
+  if (materials) resetTextureCache()
   const options = materials ? { materials: true, materialFor: materialFromHost } : undefined
   return process(character, subdivisions, mirrored, options)
 }

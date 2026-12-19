@@ -44,11 +44,17 @@ function textureSize (texture) {
 function findRenderer () {
   const ck = typeof window !== 'undefined' ? window.CK : null
   if (ck) {
-    const candidates = [ck.renderer, ck.Renderer, ck.webglRenderer, ck.glRenderer, ck.ColorBake && ck.ColorBake.renderer]
+    const candidates = [
+      ck.renderManager && ck.renderManager.renderer,
+      ck.renderer,
+      ck.Renderer,
+      ck.webglRenderer,
+      ck.glRenderer
+    ]
     for (const candidate of candidates) {
       if (looksLikeRenderer(candidate)) return candidate
     }
-    const scanned = scanRenderer(ck, 2, new Set())
+    const scanned = scanRenderer(ck.renderManager || ck, 2, new Set())
     if (scanned) return scanned
   }
   if (typeof document !== 'undefined') {
@@ -62,24 +68,134 @@ function findRenderer () {
   return null
 }
 
-function findRenderTarget (texture) {
-  if (!texture) return null
-  if (texture.renderTarget) return texture.renderTarget
-  const ck = typeof window !== 'undefined' ? window.CK : null
-  const bake = ck && (ck.ColorBake || ck.colorBake)
+const atlasCache = new Map()
+
+export function resetTextureCache () {
+  atlasCache.clear()
+}
+
+function targetsFromBake (bake) {
   if (!bake) return null
+  if (bake.atlasBaker && bake.atlasBaker.targetsRGBA) return bake.atlasBaker.targetsRGBA
   let targets = bake.targetsRGBA
   if (typeof targets === 'function') {
     try { targets = targets.call(bake) } catch { targets = null }
   }
-  if (!targets) return null
-  const list = Array.isArray(targets) ? targets : Object.keys(targets).map(key => targets[key])
+  return targets || null
+}
+
+function collectTargets (targets, list) {
+  if (!targets) return
+  const values = Array.isArray(targets) ? targets : Object.keys(targets).map(key => targets[key])
+  for (const target of values) {
+    if (!target) continue
+    if (Array.isArray(target)) collectTargets(target, list)
+    else list.push(target)
+  }
+}
+
+function findRenderTarget (texture) {
+  if (!texture) return null
+  if (texture.isWebGLRenderTarget) return texture
+  if (texture.renderTarget) return texture.renderTarget
+  const ck = typeof window !== 'undefined' ? window.CK : null
+  const list = []
+  collectTargets(targetsFromBake(ck && ck.character && ck.character.display && ck.character.display.colorBake), list)
+  collectTargets(targetsFromBake(ck && (ck.ColorBake || ck.colorBake)), list)
+  const faceTargets = ck && ck.character && ck.character.display && ck.character.display.customFaceRenderTargets
+  if (faceTargets) collectTargets(faceTargets, list)
   for (const target of list) {
     if (!target) continue
     if (target === texture || target.texture === texture) return target
-    if (target.texture && texture && target.texture.uuid && target.texture.uuid === texture.uuid) return target
+    if (target.texture && texture.uuid && target.texture.uuid === texture.uuid) return target
   }
   return null
+}
+
+function cacheKey (target, texture) {
+  return (target && (target.uuid || (target.texture && target.texture.uuid))) || (texture && texture.uuid) || target || texture
+}
+
+function readTargetCached (texture) {
+  const target = findRenderTarget(texture)
+  const renderer = findRenderer()
+  if (!target || !renderer || typeof renderer.readRenderTargetPixels !== 'function') return null
+  const key = cacheKey(target, texture)
+  if (atlasCache.has(key)) return atlasCache.get(key)
+  const width = target.width || (target.texture && target.texture.image && target.texture.image.width) || texture.width
+  const height = target.height || (target.texture && target.texture.image && target.texture.image.height) || texture.height
+  if (!width || !height) return null
+  const buffer = new Uint8Array(width * height * 4)
+  try {
+    renderer.readRenderTargetPixels(target, 0, 0, width, height, buffer)
+  } catch (error) {
+    console.warn('Herosaver: could not read a render-target texture.', error)
+    return null
+  }
+  const cached = { buffer, width, height, bottomUp: true }
+  atlasCache.set(key, cached)
+  return cached
+}
+
+function uniformVector (material, name) {
+  const uniforms = material && material.uniforms
+  const entry = uniforms && uniforms[name]
+  if (!entry) return null
+  const value = entry.value || entry
+  if (!value) return null
+  const x = value.x != null ? value.x : value[0]
+  const y = value.y != null ? value.y : value[1]
+  const z = value.z != null ? value.z : value[2]
+  const w = value.w != null ? value.w : value[3]
+  if (![x, y, z, w].every(Number.isFinite)) return null
+  return { x, y, z, w }
+}
+
+function needsCrop (rect) {
+  if (!rect || !(rect.z > 0) || !(rect.w > 0)) return false
+  return !(rect.x === 0 && rect.y === 0 && rect.z === 1 && rect.w === 1)
+}
+
+// readRenderTargetPixels is bottom-up. Canvas row 0 is the top of the sub-rect.
+export function cropAtlasPixels (atlas, rect) {
+  const width = atlas.width
+  const height = atlas.height
+  const srcX = Math.round(rect.x * width)
+  const srcW = Math.max(1, Math.round(rect.z * width))
+  const srcGlY0 = Math.round(rect.y * height)
+  const srcH = Math.max(1, Math.round(rect.w * height))
+  const rgba = new Uint8Array(srcW * srcH * 4)
+  for (let cy = 0; cy < srcH; cy++) {
+    const glY = atlas.bottomUp ? (srcGlY0 + (srcH - 1 - cy)) : (height - 1 - (srcGlY0 + (srcH - 1 - cy)))
+    for (let cx = 0; cx < srcW; cx++) {
+      const sx = srcX + cx
+      if (sx < 0 || sx >= width || glY < 0 || glY >= height) continue
+      const src = ((glY * width) + sx) * 4
+      const dst = ((cy * srcW) + cx) * 4
+      rgba[dst] = atlas.buffer[src]
+      rgba[dst + 1] = atlas.buffer[src + 1]
+      rgba[dst + 2] = atlas.buffer[src + 2]
+      rgba[dst + 3] = atlas.buffer[src + 3]
+    }
+  }
+  return { rgba, width: srcW, height: srcH }
+}
+
+function atlasToTopDown (atlas) {
+  if (!atlas.bottomUp) return { rgba: atlas.buffer, width: atlas.width, height: atlas.height }
+  return { rgba: flipRows(atlas.buffer, atlas.width, atlas.height), width: atlas.width, height: atlas.height }
+}
+
+// Hero Forge packs roughness in R and metalness in G. glTF expects G roughness and B metalness.
+export function remapPhysicalPixels (pixels) {
+  const rgba = new Uint8Array(pixels.rgba.length)
+  for (let i = 0; i < pixels.rgba.length; i += 4) {
+    rgba[i] = 255
+    rgba[i + 1] = pixels.rgba[i]
+    rgba[i + 2] = pixels.rgba[i + 1]
+    rgba[i + 3] = 255
+  }
+  return { rgba, width: pixels.width, height: pixels.height }
 }
 
 function flipRows (rgba, width, height) {
@@ -137,21 +253,11 @@ function pixelsFromImageData (image) {
   return { rgba, width, height }
 }
 
-function readRenderTarget (texture) {
-  const renderer = findRenderer()
-  const target = findRenderTarget(texture)
-  if (!renderer || !target || typeof renderer.readRenderTargetPixels !== 'function') return null
-  const width = target.width || (target.texture && target.texture.image && target.texture.image.width) || texture.width
-  const height = target.height || (target.texture && target.texture.image && target.texture.image.height) || texture.height
-  if (!width || !height) return null
-  const buffer = new Uint8Array(width * height * 4)
-  try {
-    renderer.readRenderTargetPixels(target, 0, 0, width, height, buffer)
-  } catch (error) {
-    console.warn('Herosaver: could not read a render-target texture.', error)
-    return null
-  }
-  return { rgba: flipRows(buffer, width, height), width, height }
+function readRenderTarget (texture, rect) {
+  const atlas = readTargetCached(texture)
+  if (!atlas) return null
+  if (needsCrop(rect)) return cropAtlasPixels(atlas, rect)
+  return atlasToTopDown(atlas)
 }
 
 function readWebGlTexture (texture) {
@@ -203,6 +309,25 @@ export function texturePixels (texture) {
   return readRenderTarget(texture) || readWebGlTexture(texture)
 }
 
+function atlasPixels (texture, rect) {
+  if (!texture) return null
+  const image = texture.image
+  if (image && image.data && image.width && image.height) {
+    const pixels = pixelsFromImageData(image)
+    if (pixels && needsCrop(rect)) {
+      return cropAtlasPixels({ buffer: pixels.rgba, width: pixels.width, height: pixels.height, bottomUp: false }, rect)
+    }
+    return pixels
+  }
+  const rendered = readRenderTarget(texture, rect)
+  if (rendered) return rendered
+  const fallback = texturePixels(texture)
+  if (fallback && needsCrop(rect)) {
+    return cropAtlasPixels({ buffer: fallback.rgba, width: fallback.width, height: fallback.height, bottomUp: false }, rect)
+  }
+  return fallback
+}
+
 function pixelsToCanvas (pixels) {
   if (!pixels || typeof document === 'undefined') return null
   const canvas = document.createElement('canvas')
@@ -243,8 +368,9 @@ export function materialFromHost (mesh, geometry) {
   const physicalMap = uniformTexture(host, 'physicalAtlasMap')
   const emissiveMap = uniformTexture(host, 'emissiveAtlasMap') || host.emissiveMap
   const occlusionMap = uniformTexture(host, 'occlusionMap') || host.aoMap
+  const rect = uniformVector(host, 'uvPosScl')
 
-  const albedoPixels = texturePixels(colorMap)
+  const albedoPixels = atlasPixels(colorMap, rect)
   const albedo = canvasTexture(albedoPixels, SRGBColorSpace)
   if (albedo) material.map = albedo
   else if (albedoPixels && albedoPixels.width === 1 && albedoPixels.height === 1) {
@@ -255,17 +381,20 @@ export function materialFromHost (mesh, geometry) {
   }
   const normal = canvasTexture(texturePixels(normalMap), NoColorSpace)
   if (normal) material.normalMap = normal
-  const physical = canvasTexture(texturePixels(physicalMap), NoColorSpace)
+  const physicalPixels = atlasPixels(physicalMap, rect)
+  const physical = canvasTexture(physicalPixels && remapPhysicalPixels(physicalPixels), NoColorSpace)
   if (physical) {
     material.roughnessMap = physical
     material.metalnessMap = physical
+    material.roughness = 1
+    material.metalness = 1
   }
-  const emissive = canvasTexture(texturePixels(emissiveMap), SRGBColorSpace)
+  const emissive = canvasTexture(atlasPixels(emissiveMap, rect), SRGBColorSpace)
   if (emissive) {
     material.emissiveMap = emissive
     material.emissive.set(0xffffff)
   }
-  const occlusion = canvasTexture(texturePixels(occlusionMap), NoColorSpace)
+  const occlusion = canvasTexture(atlasPixels(occlusionMap, rect), NoColorSpace)
   if (occlusion) {
     material.aoMap = occlusion
     if (geometry && !geometry.getAttribute('uv2') && geometry.getAttribute('uv')) {

@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { EXPORT_ORIENTATION, decodeSkinWeight } from '../src/utils.js'
 import { encodePng } from '../src/png.js'
+import { cropAtlasPixels, materialFromHost, remapPhysicalPixels, resetTextureCache } from '../src/textures.js'
+import { loadImage, createCanvas } from 'canvas'
 import '../src/herosaver.js'
 
 const blobs = []
@@ -209,6 +211,14 @@ function findNode (nodes, name) {
     if (nested) return nested
   }
   return null
+}
+
+function findNodes (nodes, name, found = []) {
+  for (const item of nodes) {
+    if (item.name === name) found.push(item)
+    findNodes(item.children || [], name, found)
+  }
+  return found
 }
 
 beforeEach(() => {
@@ -458,6 +468,173 @@ describe('textures and FBX', () => {
     const jsonLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(12, true)
     const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)))
     expect(json.materials[0].pbrMetallicRoughness.baseColorTexture).toBeTruthy()
+  })
+
+  function paintAtlas (width, height) {
+    const buffer = new Uint8Array(width * height * 4)
+    for (let glY = 0; glY < height; glY++) {
+      for (let x = 0; x < width; x++) {
+        const i = (glY * width + x) * 4
+        buffer[i] = x * 40
+        buffer[i + 1] = glY * 40
+        buffer[i + 2] = 7
+        buffer[i + 3] = 255
+      }
+    }
+    return buffer
+  }
+
+  function gpuTexture (uuid) {
+    return { isTexture: true, image: null, isRenderTargetTexture: true, flipY: false, uuid }
+  }
+
+  async function pngPixels (png) {
+    const image = await loadImage(Buffer.from(png))
+    const canvas = createCanvas(image.width, image.height)
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(image, 0, 0)
+    return { width: image.width, height: image.height, rgba: ctx.getImageData(0, 0, image.width, image.height).data }
+  }
+
+  function glbImages (bytes) {
+    const jsonLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(12, true)
+    const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)))
+    const binStart = 20 + jsonLength + 8
+    return json.images.map(image => {
+      const view = json.bufferViews[image.bufferView]
+      const start = binStart + (view.byteOffset || 0)
+      return bytes.subarray(start, start + view.byteLength)
+    })
+  }
+
+  it('crops a cached color atlas with the WebGL Y flip', () => {
+    const atlas = { buffer: paintAtlas(4, 4), width: 4, height: 4, bottomUp: true }
+    const cropped = cropAtlasPixels(atlas, { x: 0.5, y: 0, z: 0.5, w: 0.5 })
+    expect(cropped.width).toBe(2)
+    expect(cropped.height).toBe(2)
+    // canvas row 0 is the top of the sub-rect, so it reads glY = 1, not glY = 0.
+    expect(Array.from(cropped.rgba.subarray(0, 4))).toEqual([80, 40, 7, 255])
+    expect(Array.from(cropped.rgba.subarray(4, 8))).toEqual([120, 40, 7, 255])
+    expect(Array.from(cropped.rgba.subarray(8, 12))).toEqual([80, 0, 7, 255])
+    expect(Array.from(cropped.rgba.subarray(12, 16))).toEqual([120, 0, 7, 255])
+
+    const upper = cropAtlasPixels(atlas, { x: 0, y: 0.5, z: 0.5, w: 0.5 })
+    expect(Array.from(upper.rgba.subarray(0, 4))).toEqual([0, 120, 7, 255])
+    expect(Array.from(upper.rgba.subarray(8, 12))).toEqual([0, 80, 7, 255])
+  })
+
+  it('remaps Hero Forge roughness and metalness into glTF channels', () => {
+    const remapped = remapPhysicalPixels({
+      width: 1,
+      height: 1,
+      rgba: Uint8Array.of(10, 20, 30, 40)
+    })
+    expect(Array.from(remapped.rgba)).toEqual([255, 10, 20, 255])
+  })
+
+  it('reads the painted atlas from CK.renderManager and crops each mesh once', async () => {
+    resetTextureCache()
+    const colorTexture = gpuTexture('color-atlas')
+    const physicalTexture = gpuTexture('physical-atlas')
+    const emissiveTexture = gpuTexture('emissive-atlas')
+    const colorTarget = { texture: colorTexture, width: 4, height: 4, uuid: 'color-target' }
+    const physicalTarget = { texture: physicalTexture, width: 4, height: 4, uuid: 'physical-target' }
+    const emissiveTarget = { texture: emissiveTexture, width: 4, height: 4, uuid: 'emissive-target' }
+    const reads = []
+
+    const face = texturedMesh('face', colorTexture)
+    face.material.uniforms.physicalAtlasMap = { value: physicalTexture }
+    face.material.uniforms.emissiveAtlasMap = { value: emissiveTexture }
+    face.material.uniforms.uvPosScl = { value: { x: 0.5, y: 0, z: 0.5, w: 0.5 } }
+
+    const body = texturedMesh('bodyUpper', colorTexture)
+    body.material.uniforms.physicalAtlasMap = { value: physicalTexture }
+    body.material.uniforms.emissiveAtlasMap = { value: emissiveTexture }
+    body.material.uniforms.uvPosScl = { value: { x: 0, y: 0.5, z: 0.5, w: 0.5 } }
+
+    character([face, body], 'Painted')
+    expect(window.CK.renderer).toBeUndefined()
+    window.CK.renderManager = {
+      renderer: {
+        readRenderTargetPixels (renderTarget, x, y, width, height, buffer) {
+          reads.push(renderTarget)
+          buffer.set(paintAtlas(width, height))
+        }
+      }
+    }
+    window.CK.renderManagerOffscreen = {
+      renderer: {
+        readRenderTargetPixels () {
+          throw new Error('offscreen renderer should not read the painted atlas')
+        }
+      }
+    }
+    window.CK.character.display = {
+      colorBake: {
+        atlasBaker: {
+          targetsRGBA: {
+            color: colorTarget,
+            physical: physicalTarget,
+            emissive: emissiveTarget
+          }
+        }
+      }
+    }
+
+    const material = materialFromHost(face, face.geometry)
+    expect(material.map.colorSpace).toBe(THREE.SRGBColorSpace)
+    expect(material.emissiveMap.colorSpace).toBe(THREE.SRGBColorSpace)
+    expect(material.map.image.width).toBe(2)
+    expect(material.map.image.height).toBe(2)
+    const facePixels = material.map.image.getContext('2d').getImageData(0, 0, 2, 2).data
+    expect(Array.from(facePixels.subarray(0, 4))).toEqual([80, 40, 7, 255])
+    expect(Array.from(facePixels.subarray(8, 12))).toEqual([80, 0, 7, 255])
+
+    reads.length = 0
+    const fbx = window.saveFbx('Painted')
+    const fbxCrops = []
+    for (const content of findNodes(readBinaryFbx(fbx), 'Content')) {
+      const png = await pngPixels(content.props[0])
+      if (png.width === 2 && png.height === 2) fbxCrops.push(png)
+    }
+    expect(fbxCrops.length).toBeGreaterThan(1)
+    const fbxColors = new Set()
+    for (const crop of fbxCrops) {
+      for (let i = 0; i < crop.rgba.length; i += 4) {
+        fbxColors.add(`${crop.rgba[i]},${crop.rgba[i + 1]},${crop.rgba[i + 2]}`)
+      }
+    }
+    expect(fbxColors.has('80,40,7')).toBe(true)
+    expect(fbxColors.has('0,120,7')).toBe(true)
+    expect(reads.filter(target => target === colorTarget).length).toBe(1)
+    expect(reads.filter(target => target === physicalTarget).length).toBe(1)
+    expect(reads.filter(target => target === emissiveTarget).length).toBe(1)
+
+    reads.length = 0
+    const glb = await window.saveGlb()
+    expect(glb.byteLength).toBeGreaterThan(100)
+    const bytes = await lastBytes()
+    const jsonLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(12, true)
+    const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)))
+    expect(json.materials[0].pbrMetallicRoughness.baseColorTexture).toBeTruthy()
+    expect(json.materials[1].pbrMetallicRoughness.baseColorTexture).toBeTruthy()
+
+    const images = glbImages(bytes)
+    const decoded = []
+    for (const png of images) decoded.push(await pngPixels(png))
+    const crops = decoded.filter(image => image.width === 2 && image.height === 2)
+    expect(crops.length).toBeGreaterThan(1)
+    const glbColors = new Set()
+    for (const crop of crops) {
+      for (let i = 0; i < crop.rgba.length; i += 4) {
+        glbColors.add(`${crop.rgba[i]},${crop.rgba[i + 1]},${crop.rgba[i + 2]}`)
+      }
+    }
+    expect(glbColors.has('80,40,7')).toBe(true)
+    expect(glbColors.has('0,120,7')).toBe(true)
+    expect(reads.filter(target => target === colorTarget).length).toBe(1)
+    expect(reads.filter(target => target === physicalTarget).length).toBe(1)
+    expect(reads.filter(target => target === emissiveTarget).length).toBe(1)
   })
 })
 
