@@ -6,7 +6,8 @@ import {
   Scene,
   Skeleton,
   SkinnedMesh,
-  Uint16BufferAttribute
+  Uint16BufferAttribute,
+  Vector3
 } from 'three'
 import {
   adoptGeometry,
@@ -315,9 +316,107 @@ export function buildRiggedGroup (character, materialFor) {
       inverses.push(hostInverse && !isSingular(hostInverse) ? hostInverse : boneWorld.clone().invert())
     }
     const skeleton = new Skeleton(bones, inverses)
-    const record = { skeleton, remap, rootIndex: 0, host: hostSkeleton }
+    const record = { skeleton, remap, rootIndex: 0, host: hostSkeleton, hostBones: bones.map((_, index) => {
+      for (let i = 0; i < hostSkeleton.bones.length; i++) {
+        if (remap.get(i) === index) return hostSkeleton.bones[i]
+      }
+      return null
+    }), liftByBone: new Map() }
+    liftLocalSpaceBones(record)
     skeletonCache.set(hostSkeleton, record)
     return record
+  }
+
+  function matrixPosition (matrix) {
+    return new Vector3(matrix.elements[12], matrix.elements[13], matrix.elements[14])
+  }
+
+  function liftLocalSpaceBones (record) {
+    const skeleton = record.skeleton
+    const count = skeleton.bones.length
+    const local = new Array(count).fill(false)
+    const order = skeleton.bones.map((bone, index) => ({ bone, index })).sort((a, b) => {
+      const depth = bone => {
+        let value = 0
+        let node = bone
+        while (node) {
+          value++
+          node = node.parent
+        }
+        return value
+      }
+      return depth(a.bone) - depth(b.bone)
+    })
+
+    for (const item of order) {
+      const index = item.index
+      const hostBone = record.hostBones[index]
+      const parentHost = keptParentBone(hostBone, kept)
+      if (!parentHost || !clones.has(parentHost)) continue
+      const parentIndex = skeleton.bones.indexOf(clones.get(parentHost))
+      if (parentIndex < 0) continue
+      const pose = matrixPosition(worldScaled.get(hostBone) || scaleTranslation(adoptMatrix(hostBone.matrixWorld)))
+      const parentPose = matrixPosition(worldScaled.get(parentHost) || scaleTranslation(adoptMatrix(parentHost.matrixWorld)))
+      const rest = matrixPosition(skeleton.boneInverses[index].clone().invert())
+      const parentRest = matrixPosition(skeleton.boneInverses[parentIndex].clone().invert())
+      const poseDist = pose.distanceTo(parentPose)
+      const restDist = rest.distanceTo(parentRest)
+      const nearOrigin = rest.length() < 0.35 * Math.max(pose.length(), 1e-6)
+      const jumped = restDist > Math.max(0.25, poseDist * 3 + 0.15) && nearOrigin
+      if (jumped || (local[parentIndex] && rest.length() < 0.35)) local[index] = true
+    }
+
+    const groups = new Map()
+    for (let index = 0; index < count; index++) {
+      if (!local[index]) continue
+      let anchorHost = keptParentBone(record.hostBones[index], kept)
+      while (anchorHost) {
+        const anchorIndex = skeleton.bones.indexOf(clones.get(anchorHost))
+        if (anchorIndex >= 0 && !local[anchorIndex]) break
+        anchorHost = keptParentBone(anchorHost, kept)
+      }
+      if (!anchorHost || !clones.has(anchorHost)) continue
+      const anchorIndex = skeleton.bones.indexOf(clones.get(anchorHost))
+      if (anchorIndex < 0) continue
+      if (!groups.has(anchorIndex)) groups.set(anchorIndex, [])
+      groups.get(anchorIndex).push(index)
+    }
+
+    for (const [anchorIndex, members] of groups) {
+      members.sort((a, b) => a - b)
+      const k0 = members[0]
+      const anchorHost = record.hostBones[anchorIndex]
+      const poseAnchor = worldScaled.get(anchorHost) || scaleTranslation(adoptMatrix(anchorHost.matrixWorld))
+      const restAnchor = skeleton.boneInverses[anchorIndex].clone().invert()
+      const skin = skeleton.bones[k0].matrixWorld.clone().multiply(skeleton.boneInverses[k0])
+      const lift = restAnchor.multiply(poseAnchor.clone().invert()).multiply(skin)
+      const inverseLift = lift.clone().invert()
+      for (const index of members) {
+        skeleton.boneInverses[index].multiply(inverseLift)
+        record.liftByBone.set(index, lift)
+      }
+    }
+  }
+
+  function liftForMesh (geometry, record) {
+    const joints = geometry.getAttribute('skinIndex')
+    const weights = geometry.getAttribute('skinWeight')
+    if (!joints || !weights) return null
+    let lift = null
+    for (let i = 0; i < joints.count; i++) {
+      for (let k = 0; k < 4; k++) {
+        if (!(weights.getComponent(i, k) > 0)) continue
+        const boneLift = record.liftByBone.get(joints.getComponent(i, k))
+        if (!boneLift) return null
+        if (!lift) lift = boneLift
+      }
+    }
+    return lift
+  }
+
+  function applyLift (geometry, lift) {
+    // applyMatrix4 transforms positions and normals together.
+    geometry.applyMatrix4(lift)
   }
 
   function skeletonForBone (bone) {
@@ -332,6 +431,8 @@ export function buildRiggedGroup (character, materialFor) {
       const pruned = prunedSkeleton(mesh.skeleton)
       if (!pruned.skeleton.bones.length) continue
       const geometry = prepareSkinnedGeometry(mesh, pruned.remap, pruned.rootIndex)
+      const lift = liftForMesh(geometry, pruned)
+      if (lift) applyLift(geometry, lift)
       const material = typeof materialFor === 'function' ? materialFor(mesh, geometry) : mesh.material
       const skinned = new SkinnedMesh(geometry, material)
       skinned.name = mesh.name || 'mesh'

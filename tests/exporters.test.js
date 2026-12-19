@@ -833,6 +833,100 @@ describe('file exporters', () => {
     expect(clonedSpine.parent.name).toBe('root')
     expect(world.y).toBeCloseTo(1, 4)
   })
+
+  it('lifts local-space teeth onto the head in rest pose without changing the posed vertices', () => {
+    const rootBone = new THREE.Bone()
+    rootBone.name = 'root'
+    const head = new THREE.Bone()
+    head.name = 'head'
+    head.position.set(0, 2.1, 0)
+    const tooth = new THREE.Bone()
+    tooth.name = 'teeth_TOP_L3_5004_bind_jnt'
+    head.add(tooth)
+    rootBone.add(head)
+
+    const headGeometry = new THREE.BufferGeometry()
+    headGeometry.setAttribute('position', new THREE.Float32BufferAttribute([
+      -0.2, 2.0, 0,
+      0.2, 2.0, 0,
+      0, 2.3, 0
+    ], 3))
+    headGeometry.setAttribute('skin0', new THREE.Float32BufferAttribute([
+      1, 1, 0, 0,
+      1, 1, 0, 0,
+      1, 1, 0, 0
+    ], 4))
+    headGeometry.skinNames = ['skin0']
+    const headMesh = new THREE.SkinnedMesh(headGeometry, new THREE.MeshBasicMaterial())
+    headMesh.name = 'head'
+    headMesh.add(rootBone)
+    const skeleton = new THREE.Skeleton([rootBone, head, tooth])
+    headMesh.bind(skeleton)
+
+    const teethGeometry = new THREE.BufferGeometry()
+    teethGeometry.setAttribute('position', new THREE.Float32BufferAttribute([
+      -0.07, -0.04, -0.13,
+      0.07, -0.04, -0.13,
+      0, 0.02, 0.01
+    ], 3))
+    teethGeometry.setAttribute('normal', new THREE.Float32BufferAttribute([
+      0, 0, 1,
+      0, 0, 1,
+      0, 0, 1
+    ], 3))
+    teethGeometry.setAttribute('skin0', new THREE.Float32BufferAttribute([
+      2, 1, 0, 0,
+      2, 1, 0, 0,
+      2, 1, 0, 0
+    ], 4))
+    teethGeometry.skinNames = ['skin0']
+    const teeth = new THREE.SkinnedMesh(teethGeometry, new THREE.MeshBasicMaterial())
+    teeth.name = 'teethHumanUpperMiddle'
+    teeth.bind(skeleton)
+
+    rootBone.updateMatrixWorld(true)
+    skeleton.update()
+    // Tooth vertices are authored around the origin. The inverse bind stays near
+    // identity, and the skin matrix lifts those vertices up to the head.
+    skeleton.boneInverses[2].identity()
+    const packed = new Float32Array(skeleton.bones.length * 16)
+    for (let i = 0; i < skeleton.bones.length; i++) {
+      const matrix = new THREE.Matrix4().multiplyMatrices(skeleton.bones[i].matrixWorld, skeleton.boneInverses[i])
+      const e = matrix.elements
+      const o = i * 16
+      packed[o] = e[0]; packed[o + 1] = e[4]; packed[o + 2] = e[8]; packed[o + 3] = e[12]
+      packed[o + 4] = e[1]; packed[o + 5] = e[5]; packed[o + 6] = e[9]; packed[o + 7] = e[13]
+      packed[o + 8] = e[2]; packed[o + 9] = e[6]; packed[o + 10] = e[10]; packed[o + 11] = e[14]
+    }
+    skeleton.boneMatrices = packed
+    skeleton.update = () => {
+      skeleton.boneMatrices = packed
+    }
+
+    const root = new THREE.Group()
+    root.add(headMesh)
+    root.add(teeth)
+    root.updateMatrixWorld(true)
+
+    const rigged = buildRiggedGroup(root)
+    const teethNode = rigged.getObjectByName('teethHumanUpperMiddle')
+    const toothBone = rigged.getObjectByName('teeth_TOP_L3_5004_bind_jnt')
+    const toothIndex = teethNode.skeleton.bones.indexOf(toothBone)
+    const restBone = teethNode.skeleton.boneInverses[toothIndex].clone().invert()
+    expect(restBone.elements[13]).toBeGreaterThan(0.8)
+    const restVertex = new THREE.Vector3().fromBufferAttribute(teethNode.geometry.getAttribute('position'), 2)
+    expect(restVertex.y).toBeGreaterThan(0.8)
+
+    const raw = new THREE.Vector3(0, 0.02, 0.01).multiplyScalar(0.5)
+    const skin = new THREE.Matrix4().makeTranslation(0, 2.1 * 0.5, 0)
+    const expected = raw.clone().applyMatrix4(skin)
+    const posed = new THREE.Vector3().fromBufferAttribute(teethNode.geometry.getAttribute('position'), 2)
+    const posedSkin = new THREE.Matrix4().multiplyMatrices(toothBone.matrixWorld, teethNode.skeleton.boneInverses[toothIndex])
+    posed.applyMatrix4(posedSkin)
+    expect(posed.x).toBeCloseTo(expected.x, 4)
+    expect(posed.y).toBeCloseTo(expected.y, 4)
+    expect(posed.z).toBeCloseTo(expected.z, 4)
+  })
 })
 
 describe('Hero Forge renderkit geometries', () => {
