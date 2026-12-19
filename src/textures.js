@@ -602,6 +602,59 @@ export function bakeEyeTextures (host) {
   }
 }
 
+// Fill transparent padding from nearby opaque pixels so bilinear filtering
+// cannot pull black into a UV seam.
+export function dilateAlphaBorder (pixels, passes = 6) {
+  if (!pixels || !pixels.rgba || !pixels.width || !pixels.height) return pixels
+  const width = pixels.width
+  const height = pixels.height
+  let src = pixels.rgba
+  let opaque = false
+  for (let i = 3; i < src.length; i += 4) {
+    if (src[i] > 0) {
+      opaque = true
+      break
+    }
+  }
+  if (!opaque) return pixels
+
+  for (let pass = 0; pass < passes; pass++) {
+    const next = new Uint8Array(src)
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const index = (y * width + x) * 4
+        if (src[index + 3] !== 0) continue
+        let r = 0
+        let g = 0
+        let b = 0
+        let count = 0
+        for (let oy = -1; oy <= 1; oy++) {
+          for (let ox = -1; ox <= 1; ox++) {
+            if (!ox && !oy) continue
+            const nx = x + ox
+            const ny = y + oy
+            if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue
+            const neighbor = (ny * width + nx) * 4
+            if (src[neighbor + 3] <= 0) continue
+            r += src[neighbor]
+            g += src[neighbor + 1]
+            b += src[neighbor + 2]
+            count++
+          }
+        }
+        if (!count) continue
+        next[index] = Math.round(r / count)
+        next[index + 1] = Math.round(g / count)
+        next[index + 2] = Math.round(b / count)
+        next[index + 3] = 255
+      }
+    }
+    src = next
+  }
+  for (let i = 3; i < src.length; i += 4) src[i] = 255
+  return { rgba: src, width, height }
+}
+
 function canvasTexture (pixels, colorSpace) {
   if (!pixels) return null
   const canvas = pixelsToCanvas(pixels)
@@ -650,7 +703,7 @@ export function materialFromHost (mesh, geometry) {
   } else if (oneByOne && albedoPixels.rgba[3] > 0) {
     material.color.setRGB(albedoPixels.rgba[0] / 255, albedoPixels.rgba[1] / 255, albedoPixels.rgba[2] / 255)
   } else if (albedoPixels && !isBlankPixels(albedoPixels) && !(albedoPixels.width === 1 && albedoPixels.height === 1)) {
-    const albedo = canvasTexture(albedoPixels, SRGBColorSpace)
+    const albedo = canvasTexture(dilateAlphaBorder(albedoPixels), SRGBColorSpace)
     if (albedo) {
       material.map = albedo
       exportedColorMaps++
@@ -682,7 +735,8 @@ export function materialFromHost (mesh, geometry) {
     material.emissiveMap = emissive
     material.emissive.set(0xffffff)
   }
-  const occlusion = canvasTexture(atlasPixels(occlusionMap, rect), NoColorSpace)
+  const occlusionPixels = atlasPixels(occlusionMap, rect)
+  const occlusion = canvasTexture(occlusionPixels && !isBlankPixels(occlusionPixels) ? dilateAlphaBorder(occlusionPixels) : null, NoColorSpace)
   if (occlusion) {
     occlusion.channel = 0
     material.aoMap = occlusion

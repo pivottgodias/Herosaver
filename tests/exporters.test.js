@@ -8,8 +8,10 @@ import {
   getName,
   resolveSubdivisions,
   subdivide,
-  weldSmoothNormals
+  weldSmoothNormals,
+  smoothJunctionNormals
 } from '../src/utils.js'
+import { buildRiggedGroup } from '../src/rigged.js'
 import '../src/herosaver.js'
 
 const blobs = []
@@ -546,6 +548,155 @@ describe('file exporters', () => {
     expect(normal.getY(0)).toBeCloseTo(normal.getY(1), 5)
     expect(normal.getX(2)).toBeCloseTo(-1, 5)
     expect(normal.getY(2)).toBeCloseTo(0, 5)
+  })
+
+  it('smooths normals where separate parts meet', () => {
+    const group = new THREE.Group()
+    const makePart = (name, normal) => {
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 1, 0, 1, 1, 0, 0, 2, 0], 3))
+      geometry.setAttribute('normal', new THREE.Float32BufferAttribute([
+        normal[0], normal[1], normal[2],
+        0, 0, 1,
+        0, 0, 1
+      ], 3))
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial())
+      mesh.name = name
+      group.add(mesh)
+    }
+    makePart('face', [0, 0.2, 0.98])
+    makePart('bodyUpper', [0, -0.2, 0.98])
+    smoothJunctionNormals(group)
+    const face = group.getObjectByName('face').geometry.getAttribute('normal')
+    const body = group.getObjectByName('bodyUpper').geometry.getAttribute('normal')
+    expect(face.getY(0)).toBeCloseTo(body.getY(0), 4)
+    expect(face.getZ(0)).toBeCloseTo(body.getZ(0), 4)
+  })
+
+  it('exports a pruned rig whose skinning matches the baked pose', async () => {
+    const rootBone = new THREE.Bone()
+    rootBone.name = 'root'
+    const spine = new THREE.Bone()
+    spine.name = 'spine'
+    const unused = new THREE.Bone()
+    unused.name = 'unused'
+    rootBone.add(spine)
+    rootBone.add(unused)
+
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute([
+      0, 0, 0,
+      1, 0, 0,
+      0, 1, 0
+    ], 3))
+    geometry.setAttribute('skin0', new THREE.Float32BufferAttribute([
+      1, 1, 0, 0,
+      1, 1, 0, 0,
+      1, 1, 0, 0
+    ], 4))
+    geometry.skinNames = ['skin0']
+    const body = new THREE.SkinnedMesh(geometry, new THREE.MeshBasicMaterial())
+    body.name = 'body'
+    body.add(rootBone)
+    const skeleton = new THREE.Skeleton([rootBone, spine, unused])
+    body.bind(skeleton)
+    spine.position.set(0, 1, 0)
+    const refresh = skeleton.update.bind(skeleton)
+    skeleton.update = () => {
+      refresh()
+      const packed = new Float32Array(skeleton.bones.length * 16)
+      for (let i = 0; i < skeleton.bones.length; i++) {
+        const matrix = new THREE.Matrix4().multiplyMatrices(skeleton.bones[i].matrixWorld, skeleton.boneInverses[i])
+        const e = matrix.elements
+        const o = i * 16
+        packed[o] = e[0]; packed[o + 1] = e[4]; packed[o + 2] = e[8]; packed[o + 3] = e[12]
+        packed[o + 4] = e[1]; packed[o + 5] = e[5]; packed[o + 6] = e[9]; packed[o + 7] = e[13]
+        packed[o + 8] = e[2]; packed[o + 9] = e[6]; packed[o + 10] = e[10]; packed[o + 11] = e[14]
+      }
+      skeleton.boneMatrices = packed
+    }
+
+    const eye = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([
+      0, 0, 0,
+      0.1, 0, 0,
+      0, 0.1, 0
+    ], 3)), new THREE.MeshBasicMaterial())
+    eye.name = 'eyeR'
+    eye.position.set(0, 0.2, 0)
+    spine.add(eye)
+
+    const root = new THREE.Group()
+    root.data = { mirroredPose: false, meta: { character_name: 'Rig' } }
+    root.add(body)
+    root.updateMatrixWorld(true)
+    skeleton.update()
+    window.CK = { character: root, data: { getJson: () => ({ ok: true }) } }
+
+    await window.saveGlb()
+    const bakedBytes = await lastBytes()
+    const bakedJsonLength = new DataView(bakedBytes.buffer, bakedBytes.byteOffset, bakedBytes.byteLength).getUint32(12, true)
+    const bakedJson = JSON.parse(new TextDecoder().decode(bakedBytes.subarray(20, 20 + bakedJsonLength)))
+    const bakedMesh = bakedJson.meshes.find(mesh => {
+      const accessor = bakedJson.accessors[mesh.primitives[0].attributes.POSITION]
+      return accessor.max && accessor.max[1] > 5
+    })
+    const bakedAccessor = bakedJson.accessors[bakedMesh.primitives[0].attributes.POSITION]
+    const bakedView = bakedJson.bufferViews[bakedAccessor.bufferView]
+    const bakedStart = 20 + bakedJsonLength + 8 + (bakedView.byteOffset || 0) + (bakedAccessor.byteOffset || 0)
+    const bakedPositions = new Float32Array(bakedBytes.buffer, bakedBytes.byteOffset + bakedStart, bakedAccessor.count * 3)
+
+    const rigged = buildRiggedGroup(root)
+    const skinned = rigged.getObjectByName('body')
+    expect(skinned.isSkinnedMesh).toBe(true)
+    expect(skinned.skeleton.bones.map(bone => bone.name)).toEqual(['root', 'spine'])
+    expect(skinned.skeleton.bones.some(bone => bone.name === 'unused')).toBe(false)
+    const weights = skinned.geometry.getAttribute('skinWeight')
+    for (let i = 0; i < weights.count; i++) {
+      const sum = weights.getX(i) + weights.getY(i) + weights.getZ(i) + weights.getW(i)
+      expect(sum).toBeCloseTo(1, 5)
+    }
+
+    skinned.skeleton.update()
+    const bind = skinned.geometry.getAttribute('position')
+    const joints = skinned.geometry.getAttribute('skinIndex')
+    const posed = new THREE.Vector3()
+    const temp = new THREE.Vector3()
+    const skinMatrix = new THREE.Matrix4()
+    for (let i = 0; i < bind.count; i++) {
+      posed.set(0, 0, 0)
+      for (let k = 0; k < 4; k++) {
+        const weight = weights.getComponent(i, k)
+        if (!weight) continue
+        const boneIndex = joints.getComponent(i, k)
+        skinMatrix.multiplyMatrices(skinned.skeleton.bones[boneIndex].matrixWorld, skinned.skeleton.boneInverses[boneIndex])
+        temp.fromBufferAttribute(bind, i).applyMatrix4(skinned.bindMatrix).applyMatrix4(skinMatrix)
+        posed.addScaledVector(temp, weight)
+      }
+      posed.applyMatrix4(skinned.bindMatrixInverse)
+      expect(posed.x).toBeCloseTo(bakedPositions[i * 3], 3)
+      expect(posed.y).toBeCloseTo(bakedPositions[i * 3 + 1], 3)
+      expect(posed.z).toBeCloseTo(bakedPositions[i * 3 + 2], 3)
+    }
+
+    const eyeNode = rigged.getObjectByName('eyeR')
+    expect(eyeNode.parent.name).toBe('spine')
+    expect(eyeNode.position.y).toBeCloseTo(2, 4)
+
+    const glb = await window.saveRiggedGlb()
+    expect(glb.byteLength).toBeGreaterThan(100)
+    const bytes = await lastBytes()
+    const jsonLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(12, true)
+    const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)))
+    expect(json.skins.length).toBeGreaterThan(0)
+    expect(json.skins[0].joints.length).toBe(2)
+    const bodyMesh = json.meshes.find(mesh => mesh.primitives[0].attributes.JOINTS_0 != null)
+    expect(bodyMesh.primitives[0].attributes.WEIGHTS_0).toBeTruthy()
+    const jointNames = json.skins[0].joints.map(index => json.nodes[index].name)
+    expect(jointNames).toContain('spine')
+    expect(jointNames).not.toContain('unused')
+    const eyeIndex = json.nodes.findIndex(node => node.name === 'eyeR')
+    const spineIndex = json.nodes.findIndex(node => node.name === 'spine')
+    expect(json.nodes[spineIndex].children).toContain(eyeIndex)
   })
 })
 

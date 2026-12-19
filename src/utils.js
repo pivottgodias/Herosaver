@@ -135,7 +135,7 @@ function matrixElements (matrix) {
   return null
 }
 
-function adoptMatrix (matrix) {
+export function adoptMatrix (matrix) {
   const out = new Matrix4()
   const elements = matrixElements(matrix)
   if (elements) out.fromArray(elements)
@@ -165,7 +165,7 @@ function bakeAttributeName (name, foreign) {
   return false
 }
 
-function adoptGeometry (foreign) {
+export function adoptGeometry (foreign) {
   const geometry = new BufferGeometry()
   const attributes = foreign.attributes || {}
   const names = Object.keys(attributes)
@@ -217,7 +217,7 @@ function adoptGeometry (foreign) {
   return geometry
 }
 
-function hasPositionData (geometry) {
+export function hasPositionData (geometry) {
   if (!geometry || geometry.isBufferGeometry === false) return false
   const position = geometry.attributes && geometry.attributes.position
   if (!position) return false
@@ -290,7 +290,7 @@ function morphPositionList (geometry) {
   return listed
 }
 
-function bakeMorphTargets (mesh, geometry) {
+export function bakeMorphTargets (mesh, geometry) {
   const influences = mesh.morphTargetInfluences
   const morphPositions = morphPositionList(geometry)
   if (!influences || !morphPositions || morphPositions.length === 0) return
@@ -441,7 +441,7 @@ export function decodeSkinWeight (value) {
   return Math.abs(wrapped - 1)
 }
 
-function packedSkinNames (geometry) {
+export function packedSkinNames (geometry) {
   const names = []
   const listed = stringList(geometry.skinNames) || ['skin0', 'skin1', 'skin2', 'skin3']
   for (let i = 0; i < listed.length; i++) {
@@ -653,7 +653,7 @@ function outlierVertices (position) {
   return outliers
 }
 
-function compactGeometry (geometry) {
+export function compactGeometry (geometry) {
   const position = geometry.getAttribute('position')
   if (!position || !position.count) return geometry
   const outliers = outlierVertices(position)
@@ -756,7 +756,7 @@ export function weldSmoothNormals (geometry) {
   return geometry
 }
 
-function finalizeGeometry (geometry) {
+export function finalizeGeometry (geometry) {
   const position = geometry.getAttribute('position')
   const vertexCount = position ? position.count : 0
   const keep = new Set(['position', 'normal', 'uv', 'uv1', 'uv2'])
@@ -776,7 +776,7 @@ function finalizeGeometry (geometry) {
   return compactGeometry(geometry)
 }
 
-function refreshPose (object3d) {
+export function refreshPose (object3d) {
   const ck = getCK()
   const scene = ck && ck.scene
   const roots = []
@@ -841,5 +841,62 @@ export function process (object3d, smooth, mirroredPose, options) {
   })
 
   group.updateMatrixWorld(true)
+  smoothJunctionNormals(group)
+  return group
+}
+
+// Separate parts can meet at the same world position with slightly different
+// normals. Average those contacts when the normals already agree.
+export function smoothJunctionNormals (group) {
+  const buckets = new Map()
+  group.updateMatrixWorld(true)
+  group.traverse(mesh => {
+    if (!mesh || !mesh.isMesh || !mesh.geometry) return
+    const position = mesh.geometry.getAttribute('position')
+    const normal = mesh.geometry.getAttribute('normal')
+    if (!position || !normal || normal.count !== position.count) return
+    const normalMatrix = new Matrix3().getNormalMatrix(mesh.matrixWorld)
+    for (let i = 0; i < position.count; i++) {
+      _vertex.fromBufferAttribute(position, i).applyMatrix4(mesh.matrixWorld)
+      const key = Math.round(_vertex.x * 1e3) + ',' + Math.round(_vertex.y * 1e3) + ',' + Math.round(_vertex.z * 1e3)
+      _normal.fromBufferAttribute(normal, i).applyMatrix3(normalMatrix)
+      if (_normal.lengthSq() > 0) _normal.normalize()
+      let bucket = buckets.get(key)
+      if (!bucket) {
+        bucket = []
+        buckets.set(key, bucket)
+      }
+      bucket.push({ normal, index: i, x: _normal.x, y: _normal.y, z: _normal.z, matrixWorld: mesh.matrixWorld.clone() })
+    }
+  })
+
+  const inverseNormal = new Matrix3()
+  for (const bucket of buckets.values()) {
+    if (bucket.length < 2) continue
+    for (let i = 0; i < bucket.length; i++) {
+      const current = bucket[i]
+      let ax = 0
+      let ay = 0
+      let az = 0
+      let count = 0
+      for (let j = 0; j < bucket.length; j++) {
+        const other = bucket[j]
+        if (current.x * other.x + current.y * other.y + current.z * other.z > 0.5) {
+          ax += other.x
+          ay += other.y
+          az += other.z
+          count++
+        }
+      }
+      if (count < 2) continue
+      const length = Math.hypot(ax, ay, az) || 1
+      _normal.set(ax / length, ay / length, az / length)
+      inverseNormal.copy(new Matrix3().getNormalMatrix(current.matrixWorld)).invert()
+      _normal.applyMatrix3(inverseNormal)
+      if (_normal.lengthSq() > 0) _normal.normalize()
+      current.normal.setXYZ(current.index, _normal.x, _normal.y, _normal.z)
+      current.normal.needsUpdate = true
+    }
+  }
   return group
 }

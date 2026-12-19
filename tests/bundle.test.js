@@ -11,6 +11,8 @@ describe('browser bundle', () => {
     expect(source).toContain('saveJson')
     expect(source).toContain('saveGlb')
     expect(source).toContain('saveGltf')
+    expect(source).toContain('saveRiggedGlb')
+    expect(source).toContain('saveRiggedGltf')
     expect(source).toContain('saveFbx')
     expect(source).not.toMatch(/sourceMappingURL/)
     expect(source.length).toBeGreaterThan(10000)

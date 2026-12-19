@@ -3,6 +3,7 @@ import { OBJExporter } from 'three/addons/exporters/OBJExporter.js'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { EXPORT_ORIENTATION, Y_UP_ORIENTATION, getCharacter, getName, process } from './utils.js'
 import { logTextureCapture, materialFromHost, resetTextureCache } from './textures.js'
+import { buildRiggedGroup } from './rigged.js'
 import { exportFbx } from './fbx.js'
 import { saveBlob } from './download.js'
 
@@ -45,9 +46,31 @@ function readCharacterJson () {
   return json
 }
 
-function exportGltf (subdivisions, binary) {
+function gltfRequest (arg, forceRigged) {
+  if (forceRigged) {
+    return {
+      rigged: true,
+      subdivisions: typeof arg === 'number' ? arg : (arg && typeof arg === 'object' ? arg.subdivisions : undefined)
+    }
+  }
+  if (arg && typeof arg === 'object') {
+    return { rigged: !!arg.rigged, subdivisions: arg.subdivisions }
+  }
+  return { rigged: false, subdivisions: arg }
+}
+
+function exportGltf (arg, binary, forceRigged) {
+  const request = gltfRequest(arg, forceRigged)
   const exporter = new GLTFExporter()
-  const group = characterGroup(subdivisions, true, true)
+  let group
+  if (request.rigged) {
+    const character = getCharacter()
+    resetTextureCache()
+    group = buildRiggedGroup(character, materialFromHost)
+    logTextureCapture()
+  } else {
+    group = characterGroup(request.subdivisions, true, true)
+  }
   const extension = binary ? 'glb' : 'gltf'
   const mime = binary ? 'model/gltf-binary' : 'model/gltf+json'
   return exporter.parseAsync(group, { binary }).then(result => {
@@ -89,6 +112,10 @@ window.saveObj = subdivisions => {
 window.saveGlb = subdivisions => exportGltf(subdivisions, true)
 
 window.saveGltf = subdivisions => exportGltf(subdivisions, false)
+
+window.saveRiggedGlb = subdivisions => exportGltf(subdivisions, true, true)
+
+window.saveRiggedGltf = subdivisions => exportGltf(subdivisions, false, true)
 
 // Posed mesh with embedded PNG textures. A string names the file; a number is a subdivision level.
 window.saveFbx = (name, subdivisions) => {

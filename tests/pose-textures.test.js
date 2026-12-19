@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 import { EXPORT_ORIENTATION, decodeSkinWeight } from '../src/utils.js'
 import { encodePng } from '../src/png.js'
-import { bakeEyeTextures, cropAtlasPixels, materialFromHost, remapPhysicalPixels, resetTextureCache } from '../src/textures.js'
+import { bakeEyeTextures, cropAtlasPixels, dilateAlphaBorder, materialFromHost, remapPhysicalPixels, resetTextureCache } from '../src/textures.js'
 import { loadImage, createCanvas } from 'canvas'
 import '../src/herosaver.js'
 
@@ -887,6 +887,18 @@ describe('glTF attribute counts', () => {
     }
     expect(dark).toBeGreaterThan(0)
     expect(colored).toBeGreaterThan(dark)
+  })
+
+  it('dilates transparent UV borders from neighboring opaque pixels', () => {
+    const rgba = new Uint8Array(3 * 3 * 4)
+    const center = (1 * 3 + 1) * 4
+    rgba[center] = 200
+    rgba[center + 1] = 40
+    rgba[center + 2] = 10
+    rgba[center + 3] = 255
+    const dilated = dilateAlphaBorder({ rgba, width: 3, height: 3 }, 1)
+    expect(Array.from(dilated.rgba.subarray(0, 4))).toEqual([200, 40, 10, 255])
+    expect(dilated.rgba[center + 3]).toBe(255)
   })
 
   it('writes a PNG whose pixels round-trip', () => {
