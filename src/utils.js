@@ -820,6 +820,7 @@ export function process (object3d, smooth, mirroredPose, options) {
 
   object3d.traverseVisible(mesh => {
     if (!mesh || !mesh.isMesh) return
+    if (mesh.name && mesh.name.toLowerCase() === 'baserim') return
     if (!hasPositionData(mesh.geometry)) {
       console.warn('Herosaver: skipping unsupported geometry on mesh', mesh.name || mesh.type || mesh)
       return

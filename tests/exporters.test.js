@@ -927,6 +927,167 @@ describe('file exporters', () => {
     expect(posed.y).toBeCloseTo(expected.y, 4)
     expect(posed.z).toBeCloseTo(expected.z, 4)
   })
+
+  it('omits baseRim from static and rigged exports', async () => {
+    const body = triangleMesh('body')
+    const rim = triangleMesh('baseRim')
+    makeCharacter([body, rim], { name: 'Rim' })
+
+    window.saveObj()
+    const obj = await lastText()
+    expect(obj).toContain('o body')
+    expect(obj).not.toContain('o baseRim')
+
+    const rigged = buildRiggedGroup(window.CK.character)
+    expect(rigged.getObjectByName('body')).toBeTruthy()
+    expect(rigged.getObjectByName('baseRim')).toBeUndefined()
+  })
+
+  it('lifts a long local-space tail chain and its mesh together', () => {
+    const rootBone = new THREE.Bone()
+    rootBone.name = 'root'
+    const tailOffset = new THREE.Bone()
+    tailOffset.name = 'tail_offset_5002'
+    tailOffset.position.set(0, 1.2, -0.2)
+    const tailHold = new THREE.Bone()
+    tailHold.name = 'tail_yhold_5003'
+    const bones = [rootBone, tailOffset, tailHold]
+    rootBone.add(tailOffset)
+    tailOffset.add(tailHold)
+    let parent = tailOffset
+    for (let i = 1; i <= 6; i++) {
+      const bone = new THREE.Bone()
+      bone.name = 'tail_z_500' + (3 + i)
+      bone.position.set(0, i === 1 ? -0.05 : 0, -0.12)
+      parent.add(bone)
+      bones.push(bone)
+      parent = bone
+    }
+
+    const bodyGeometry = new THREE.BufferGeometry()
+    bodyGeometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 1, 0, 0.2, 1, 0, 0, 1.2, 0], 3))
+    bodyGeometry.setAttribute('skin0', new THREE.Float32BufferAttribute([
+      1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0
+    ], 4))
+    bodyGeometry.skinNames = ['skin0']
+    const body = new THREE.SkinnedMesh(bodyGeometry, new THREE.MeshBasicMaterial())
+    body.name = 'body'
+    body.add(rootBone)
+    const skeleton = new THREE.Skeleton(bones)
+    body.bind(skeleton)
+
+    const tailGeometry = new THREE.BufferGeometry()
+    const tailPositions = [0, 0, 0, 0.02, 0, 0, 0, 0.02, 0]
+    const tailSkin = [2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0]
+    for (let i = 0; i < 6; i++) {
+      tailPositions.push(0, 0, -0.12 * (i + 1), 0.02, 0, -0.12 * (i + 1), 0, 0.02, -0.12 * (i + 1))
+      const boneIndex = 3 + i
+      for (let v = 0; v < 3; v++) tailSkin.push(boneIndex, 1, 0, 0)
+    }
+    tailGeometry.setAttribute('position', new THREE.Float32BufferAttribute(tailPositions, 3))
+    tailGeometry.setAttribute('skin0', new THREE.Float32BufferAttribute(tailSkin, 4))
+    tailGeometry.skinNames = ['skin0']
+    const tail = new THREE.SkinnedMesh(tailGeometry, new THREE.MeshBasicMaterial())
+    tail.name = 'horseTail'
+    tail.bind(skeleton)
+
+    rootBone.updateMatrixWorld(true)
+    skeleton.update()
+    // Rest pose is local: the tail starts at the origin and runs to z = -0.72.
+    skeleton.boneInverses[2].identity()
+    for (let i = 3; i < bones.length; i++) {
+      skeleton.boneInverses[i].makeTranslation(0, 0, 0.12 * (i - 2))
+    }
+    const packed = new Float32Array(bones.length * 16)
+    for (let i = 0; i < bones.length; i++) {
+      const matrix = new THREE.Matrix4().multiplyMatrices(bones[i].matrixWorld, skeleton.boneInverses[i])
+      const e = matrix.elements
+      const o = i * 16
+      packed[o] = e[0]; packed[o + 1] = e[4]; packed[o + 2] = e[8]; packed[o + 3] = e[12]
+      packed[o + 4] = e[1]; packed[o + 5] = e[5]; packed[o + 6] = e[9]; packed[o + 7] = e[13]
+      packed[o + 8] = e[2]; packed[o + 9] = e[6]; packed[o + 10] = e[10]; packed[o + 11] = e[14]
+    }
+    skeleton.boneMatrices = packed
+    skeleton.update = () => { skeleton.boneMatrices = packed }
+
+    const root = new THREE.Group()
+    root.add(body)
+    root.add(tail)
+    root.updateMatrixWorld(true)
+
+    const rigged = buildRiggedGroup(root)
+    const tailNode = rigged.getObjectByName('horseTail')
+    for (let i = 1; i <= 6; i++) {
+      const bone = rigged.getObjectByName('tail_z_500' + (3 + i))
+      const index = tailNode.skeleton.bones.indexOf(bone)
+      const rest = tailNode.skeleton.boneInverses[index].clone().invert()
+      expect(Math.hypot(rest.elements[12], rest.elements[13], rest.elements[14])).toBeGreaterThan(0.3)
+    }
+    const hold = rigged.getObjectByName('tail_yhold_5003')
+    const holdIndex = tailNode.skeleton.bones.indexOf(hold)
+    const holdRest = tailNode.skeleton.boneInverses[holdIndex].clone().invert()
+    expect(holdRest.elements[13]).toBeGreaterThan(0.4)
+
+    const positions = tailNode.geometry.getAttribute('position')
+    let minY = Infinity
+    for (let i = 0; i < positions.count; i++) minY = Math.min(minY, positions.getY(i))
+    expect(minY).toBeGreaterThan(0.3)
+  })
+
+  it('exports unit-scale bones when the skin matrix is unit scale', () => {
+    const rootBone = new THREE.Bone()
+    rootBone.name = 'root'
+    const teethBone = new THREE.Bone()
+    teethBone.name = 'teethB_snap_bind_jnt'
+    teethBone.position.set(0, 1.4, 0.2)
+    teethBone.scale.set(0.4, 0.4, 0.4)
+    rootBone.add(teethBone)
+
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 1.3, 0.2, 0.1, 1.3, 0.2, 0, 1.4, 0.2], 3))
+    geometry.setAttribute('skin0', new THREE.Float32BufferAttribute([
+      1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0
+    ], 4))
+    geometry.skinNames = ['skin0']
+    const mesh = new THREE.SkinnedMesh(geometry, new THREE.MeshBasicMaterial())
+    mesh.name = 'horseTeethUpper'
+    mesh.add(rootBone)
+    const skeleton = new THREE.Skeleton([rootBone, teethBone])
+    mesh.bind(skeleton)
+    rootBone.updateMatrixWorld(true)
+    skeleton.update()
+    const packed = new Float32Array(skeleton.bones.length * 16)
+    for (let i = 0; i < skeleton.bones.length; i++) {
+      const matrix = new THREE.Matrix4().multiplyMatrices(skeleton.bones[i].matrixWorld, skeleton.boneInverses[i])
+      const e = matrix.elements
+      const o = i * 16
+      packed[o] = e[0]; packed[o + 1] = e[4]; packed[o + 2] = e[8]; packed[o + 3] = e[12]
+      packed[o + 4] = e[1]; packed[o + 5] = e[5]; packed[o + 6] = e[9]; packed[o + 7] = e[13]
+      packed[o + 8] = e[2]; packed[o + 9] = e[6]; packed[o + 10] = e[10]; packed[o + 11] = e[14]
+    }
+    skeleton.boneMatrices = packed
+    skeleton.update = () => { skeleton.boneMatrices = packed }
+
+    const root = new THREE.Group()
+    root.add(mesh)
+    root.updateMatrixWorld(true)
+    const rigged = buildRiggedGroup(root)
+    const bone = rigged.getObjectByName('teethB_snap_bind_jnt')
+    expect(bone.scale.x).toBeCloseTo(1, 4)
+    expect(bone.scale.y).toBeCloseTo(1, 4)
+    expect(bone.scale.z).toBeCloseTo(1, 4)
+
+    const skinned = rigged.getObjectByName('horseTeethUpper')
+    const index = skinned.skeleton.bones.indexOf(bone)
+    const ibm = skinned.skeleton.boneInverses[index]
+    const columnScale = Math.hypot(ibm.elements[0], ibm.elements[1], ibm.elements[2])
+    expect(columnScale).toBeCloseTo(1, 3)
+    const recovered = new THREE.Matrix4().multiplyMatrices(bone.matrixWorld, ibm)
+    const skin = new THREE.Matrix4().multiplyMatrices(teethBone.matrixWorld, skeleton.boneInverses[1])
+    expect(recovered.elements[12]).toBeCloseTo(skin.elements[12] * 0.5, 3)
+    expect(recovered.elements[13]).toBeCloseTo(skin.elements[13] * 0.5, 3)
+    expect(recovered.elements[0]).toBeCloseTo(skin.elements[0], 3)
+  })
 })
 
 describe('Hero Forge renderkit geometries', () => {

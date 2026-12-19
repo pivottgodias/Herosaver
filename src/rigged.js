@@ -3,6 +3,7 @@ import {
   BufferAttribute,
   Matrix4,
   Mesh,
+  Quaternion,
   Scene,
   Skeleton,
   SkinnedMesh,
@@ -37,6 +38,19 @@ function scaleTranslation (matrix, scale = RIG_EXPORT_SCALE) {
   scaled.elements[13] *= scale
   scaled.elements[14] *= scale
   return scaled
+}
+
+function orthonormalWorld (matrix) {
+  const scaled = scaleTranslation(adoptMatrix(matrix))
+  const position = new Vector3()
+  const quaternion = new Quaternion()
+  const scale = new Vector3()
+  scaled.decompose(position, quaternion, scale)
+  return new Matrix4().compose(position, quaternion, new Vector3(1, 1, 1))
+}
+
+function isBaseRim (mesh) {
+  return !!(mesh && mesh.name && mesh.name.toLowerCase() === 'baserim')
 }
 
 function isSingular (matrix) {
@@ -96,6 +110,7 @@ function collectMeshes (character) {
   const meshes = []
   const visit = mesh => {
     if (!mesh || !mesh.isMesh || mesh.visible === false) return
+    if (isBaseRim(mesh)) return
     if (!hasPositionData(mesh.geometry)) return
     meshes.push(mesh)
   }
@@ -263,7 +278,7 @@ export function buildRiggedGroup (character, materialFor) {
   const worldScaled = new Map()
   for (const bone of kept) {
     clones.set(bone, cloneBone(bone))
-    worldScaled.set(bone, scaleTranslation(adoptMatrix(bone.matrixWorld)))
+    worldScaled.set(bone, orthonormalWorld(bone.matrixWorld))
   }
   const scene = new Scene()
   const rootBones = []
@@ -304,7 +319,7 @@ export function buildRiggedGroup (character, materialFor) {
       if (!bone || !clones.has(bone)) continue
       remap.set(i, bones.length)
       bones.push(clones.get(bone))
-      const boneWorld = worldScaled.get(bone) || scaleTranslation(adoptMatrix(bone.matrixWorld))
+      const boneWorld = worldScaled.get(bone) || orthonormalWorld(bone.matrixWorld)
       const skin = skinMatrixFor(hostSkeleton, i, boneMatrices)
       if (!isSingular(skin)) {
         inverses.push(boneWorld.clone().invert().multiply(scaleTranslation(skin)))
@@ -355,15 +370,19 @@ export function buildRiggedGroup (character, materialFor) {
       if (!parentHost || !clones.has(parentHost)) continue
       const parentIndex = skeleton.bones.indexOf(clones.get(parentHost))
       if (parentIndex < 0) continue
-      const pose = matrixPosition(worldScaled.get(hostBone) || scaleTranslation(adoptMatrix(hostBone.matrixWorld)))
-      const parentPose = matrixPosition(worldScaled.get(parentHost) || scaleTranslation(adoptMatrix(parentHost.matrixWorld)))
+      const pose = matrixPosition(worldScaled.get(hostBone) || orthonormalWorld(hostBone.matrixWorld))
+      const parentPose = matrixPosition(worldScaled.get(parentHost) || orthonormalWorld(parentHost.matrixWorld))
       const rest = matrixPosition(skeleton.boneInverses[index].clone().invert())
       const parentRest = matrixPosition(skeleton.boneInverses[parentIndex].clone().invert())
       const poseDist = pose.distanceTo(parentPose)
       const restDist = rest.distanceTo(parentRest)
+      const continuous = restDist <= Math.max(0.25, poseDist * 3 + 0.15)
       const nearOrigin = rest.length() < 0.35 * Math.max(pose.length(), 1e-6)
-      const jumped = restDist > Math.max(0.25, poseDist * 3 + 0.15) && nearOrigin
-      if (jumped || (local[parentIndex] && rest.length() < 0.35)) local[index] = true
+      const jumped = !continuous && nearOrigin
+      // A jumped root starts a local-space chain. Descendants stay in that chain
+      // while their original rest positions remain continuous with the parent,
+      // even after the chain has moved away from the origin.
+      if (jumped || (local[parentIndex] && continuous)) local[index] = true
     }
 
     const groups = new Map()
@@ -386,7 +405,7 @@ export function buildRiggedGroup (character, materialFor) {
       members.sort((a, b) => a - b)
       const k0 = members[0]
       const anchorHost = record.hostBones[anchorIndex]
-      const poseAnchor = worldScaled.get(anchorHost) || scaleTranslation(adoptMatrix(anchorHost.matrixWorld))
+      const poseAnchor = worldScaled.get(anchorHost) || orthonormalWorld(anchorHost.matrixWorld)
       const restAnchor = skeleton.boneInverses[anchorIndex].clone().invert()
       const skin = skeleton.bones[k0].matrixWorld.clone().multiply(skeleton.boneInverses[k0])
       const lift = restAnchor.multiply(poseAnchor.clone().invert()).multiply(skin)
@@ -447,7 +466,7 @@ export function buildRiggedGroup (character, materialFor) {
       const anchorIndex = pruned && pruned.host.bones.indexOf(anchor)
       const prunedIndex = pruned && anchorIndex >= 0 ? pruned.remap.get(anchorIndex) : null
       if (pruned && prunedIndex != null) {
-        const anchorWorld = worldScaled.get(anchor) || scaleTranslation(adoptMatrix(anchor.matrixWorld))
+        const anchorWorld = worldScaled.get(anchor) || orthonormalWorld(anchor.matrixWorld)
         const meshWorld = scaleTranslation(adoptMatrix(mesh.matrixWorld))
         const localToAnchor = anchorWorld.clone().invert().multiply(meshWorld)
         const anchorInverseBind = pruned.skeleton.boneInverses[prunedIndex]
