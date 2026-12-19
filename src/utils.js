@@ -12,8 +12,11 @@ const SKIP_SMOOTH_NAMES = new Set(['base', 'baseRim'])
 const _scale = new Matrix4().makeScale(10, 10, 10)
 const _rotation = new Matrix4().makeRotationX(Math.PI / 2)
 
-// Historical export orientation: rotate +90° around X, then scale by 10.
+// Historical STL/OBJ orientation: rotate +90° around X into Z-up, then scale by 10.
 export const EXPORT_ORIENTATION = new Matrix4().multiplyMatrices(_scale, _rotation)
+
+// glTF and FBX are Y-up. Keep Hero Forge's +Y up and scale by 10.
+export const Y_UP_ORIENTATION = new Matrix4().makeScale(10, 10, 10)
 
 const _vertex = new Vector3()
 const _base = new Vector3()
@@ -587,7 +590,7 @@ function bakePackedSkin (mesh, geometry, names) {
   position.needsUpdate = true
 }
 
-function bakeMesh (mesh) {
+function bakeMesh (mesh, orientation) {
   const geometry = adoptGeometry(mesh.geometry)
   bakeMorphTargets(mesh, geometry)
 
@@ -605,7 +608,7 @@ function bakeMesh (mesh) {
     geometry.applyMatrix4(adoptMatrix(mesh.matrixWorld))
   }
 
-  geometry.applyMatrix4(EXPORT_ORIENTATION)
+  geometry.applyMatrix4(orientation || EXPORT_ORIENTATION)
   return geometry
 }
 
@@ -813,6 +816,7 @@ export function process (object3d, smooth, mirroredPose, options) {
   group.name = 'herosaver'
   const withMaterials = !!(options && options.materials)
   const materialFor = options && options.materialFor
+  const orientation = (options && options.orientation) || EXPORT_ORIENTATION
 
   object3d.traverseVisible(mesh => {
     if (!mesh || !mesh.isMesh) return
@@ -821,7 +825,7 @@ export function process (object3d, smooth, mirroredPose, options) {
       return
     }
 
-    let geometry = bakeMesh(mesh)
+    let geometry = bakeMesh(mesh, orientation)
     if (mirroredPose === true) geometry = mirror(geometry)
     if (level > 0 && !SKIP_SMOOTH_NAMES.has(mesh.name)) {
       geometry = subdivide(geometry, level)

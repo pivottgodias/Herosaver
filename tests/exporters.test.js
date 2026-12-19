@@ -477,11 +477,55 @@ describe('file exporters', () => {
     const view = json.bufferViews[accessor.bufferView]
     const binStart = 20 + jsonLength + 8
     const normals = new Float32Array(bytes.buffer, bytes.byteOffset + binStart + (view.byteOffset || 0) + (accessor.byteOffset || 0), accessor.count * 3)
-    // Authored (0, 1, 0) rotated +90 degrees around X becomes (0, 0, 1).
-    // Recomputed face normals for this triangle would be (0, -1, 0) after the same rotation.
+    // GLB is Y-up, so the authored (0, 1, 0) normal stays +Y.
+    // A recomputed face normal for this triangle would be (0, 0, 1).
     expect(normals[0]).toBeCloseTo(0, 4)
-    expect(normals[1]).toBeCloseTo(0, 4)
-    expect(normals[2]).toBeCloseTo(1, 4)
+    expect(normals[1]).toBeCloseTo(1, 4)
+    expect(normals[2]).toBeCloseTo(0, 4)
+  })
+
+  it('exports GLB and GLTF upright and keeps STL and OBJ Z-up', async () => {
+    const mesh = triangleMesh('body')
+    mesh.geometry.setAttribute('position', new THREE.Float32BufferAttribute([
+      0, 1, 0,
+      1, 1, 0,
+      0, 2, 0
+    ], 3))
+    makeCharacter([mesh], { name: 'Upright' })
+
+    await window.saveGlb()
+    const glb = await lastBytes()
+    const glbJsonLength = new DataView(glb.buffer, glb.byteOffset, glb.byteLength).getUint32(12, true)
+    const glbJson = JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + glbJsonLength)))
+    const glbAccessor = glbJson.accessors[glbJson.meshes[0].primitives[0].attributes.POSITION]
+    const glbView = glbJson.bufferViews[glbAccessor.bufferView]
+    const glbStart = 20 + glbJsonLength + 8 + (glbView.byteOffset || 0) + (glbAccessor.byteOffset || 0)
+    const glbPositions = new Float32Array(glb.buffer, glb.byteOffset + glbStart, glbAccessor.count * 3)
+    expect(glbPositions[1]).toBeCloseTo(10, 4)
+    expect(glbPositions[2]).toBeCloseTo(0, 4)
+
+    const gltf = await window.saveGltf()
+    const parsed = typeof gltf === 'string' ? JSON.parse(gltf) : gltf
+    const uri = parsed.buffers[0].uri
+    const binary = Uint8Array.from(atob(uri.slice(uri.indexOf(',') + 1)), char => char.charCodeAt(0))
+    const gltfAccessor = parsed.accessors[parsed.meshes[0].primitives[0].attributes.POSITION]
+    const gltfView = parsed.bufferViews[gltfAccessor.bufferView]
+    const gltfPositions = new Float32Array(binary.buffer, (gltfView.byteOffset || 0) + (gltfAccessor.byteOffset || 0), gltfAccessor.count * 3)
+    expect(gltfPositions[1]).toBeCloseTo(10, 4)
+    expect(gltfPositions[2]).toBeCloseTo(0, 4)
+
+    window.saveObj()
+    const obj = objVertices(await lastText())
+    expect(obj[0][1]).toBeCloseTo(0, 4)
+    expect(obj[0][2]).toBeCloseTo(10, 4)
+
+    window.saveStl()
+    const stl = await lastText()
+    const stlVertex = stl.split('\n').map(line => line.trim()).find(line => line.startsWith('vertex '))
+    const [, sx, sy, sz] = stlVertex.split(/\s+/)
+    expect(Number(sx)).toBeCloseTo(0, 4)
+    expect(Number(sy)).toBeCloseTo(0, 4)
+    expect(Number(sz)).toBeCloseTo(10, 4)
   })
 
   it('weld-smooths normals across coincident UV seam vertices', () => {
