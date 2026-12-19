@@ -529,6 +529,101 @@ function bakeMesh (mesh) {
   return geometry
 }
 
+function median (values) {
+  const sorted = values.slice().sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  if (!sorted.length) return 0
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+function percentile (sorted, fraction) {
+  if (!sorted.length) return 0
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(fraction * sorted.length) - 1))
+  return sorted[index]
+}
+
+// Hero Forge appends frustum-culling corners far outside the character.
+// A vertex is an outlier when it sits more than 50× the 95th-percentile
+// distance from the median and more than 500 units away.
+function outlierVertices (position) {
+  const count = position.count
+  const xs = new Array(count)
+  const ys = new Array(count)
+  const zs = new Array(count)
+  for (let i = 0; i < count; i++) {
+    xs[i] = position.getX(i)
+    ys[i] = position.getY(i)
+    zs[i] = position.getZ(i)
+  }
+  const cx = median(xs)
+  const cy = median(ys)
+  const cz = median(zs)
+  const distances = new Array(count)
+  for (let i = 0; i < count; i++) {
+    distances[i] = Math.hypot(xs[i] - cx, ys[i] - cy, zs[i] - cz)
+  }
+  const extent = percentile(distances.slice().sort((a, b) => a - b), 0.95)
+  const outliers = new Uint8Array(count)
+  for (let i = 0; i < count; i++) {
+    if (distances[i] > extent * 50 && distances[i] > 500) outliers[i] = 1
+  }
+  return outliers
+}
+
+function compactGeometry (geometry) {
+  const position = geometry.getAttribute('position')
+  if (!position || !position.count) return geometry
+  const outliers = outlierVertices(position)
+  const index = geometry.getIndex()
+  const triangleCount = Math.floor((index ? index.count : position.count) / 3)
+  const kept = []
+  for (let t = 0; t < triangleCount; t++) {
+    const a = index ? index.getX(t * 3) : t * 3
+    const b = index ? index.getX(t * 3 + 1) : t * 3 + 1
+    const c = index ? index.getX(t * 3 + 2) : t * 3 + 2
+    if (a >= position.count || b >= position.count || c >= position.count) continue
+    if (outliers[a] || outliers[b] || outliers[c]) continue
+    kept.push(a, b, c)
+  }
+  if (!kept.length) {
+    geometry.computeBoundingBox()
+    geometry.computeBoundingSphere()
+    return geometry
+  }
+
+  const remap = new Map()
+  const order = []
+  for (let i = 0; i < kept.length; i++) {
+    const oldIndex = kept[i]
+    if (remap.has(oldIndex)) continue
+    remap.set(oldIndex, order.length)
+    order.push(oldIndex)
+  }
+
+  const unchanged = order.length === position.count && kept.length === (index ? index.count : position.count)
+  if (!unchanged) {
+    for (const name of Object.keys(geometry.attributes)) {
+      const attr = geometry.attributes[name]
+      const itemSize = attr.itemSize
+      const next = new attr.array.constructor(order.length * itemSize)
+      for (let i = 0; i < order.length; i++) {
+        const src = order[i] * itemSize
+        const dst = i * itemSize
+        for (let k = 0; k < itemSize; k++) next[dst + k] = attr.array[src + k]
+      }
+      geometry.setAttribute(name, new BufferAttribute(next, itemSize, attr.normalized))
+    }
+    const IndexArray = order.length > 65535 ? Uint32Array : Uint16Array
+    const nextIndex = new IndexArray(kept.length)
+    for (let i = 0; i < kept.length; i++) nextIndex[i] = remap.get(kept[i])
+    geometry.setIndex(new BufferAttribute(nextIndex, 1))
+  }
+
+  geometry.computeBoundingBox()
+  geometry.computeBoundingSphere()
+  return geometry
+}
+
 function finalizeGeometry (geometry) {
   const position = geometry.getAttribute('position')
   const vertexCount = position ? position.count : 0
@@ -542,7 +637,7 @@ function finalizeGeometry (geometry) {
   geometry.morphAttributes = {}
   geometry.morphTargetsRelative = false
   geometry.computeVertexNormals()
-  return geometry
+  return compactGeometry(geometry)
 }
 
 function refreshPose (object3d) {

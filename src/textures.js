@@ -389,7 +389,9 @@ function canvasTexture (pixels, colorSpace) {
   const canvas = pixelsToCanvas(pixels)
   if (!canvas) return null
   const texture = new CanvasTexture(canvas)
-  texture.flipY = false
+  // Canvases are top-down. GLTFExporter flips the image only when flipY is true,
+  // which matches glTF's v = 0 at the top. FBX keeps the top-down PNG separately.
+  texture.flipY = true
   texture.colorSpace = colorSpace
   texture.needsUpdate = true
   texture.herosaverPng = encodePng(pixels.rgba, pixels.width, pixels.height)
@@ -451,10 +453,8 @@ export function materialFromHost (mesh, geometry) {
   }
   const occlusion = canvasTexture(atlasPixels(occlusionMap, rect), NoColorSpace)
   if (occlusion) {
+    occlusion.channel = 0
     material.aoMap = occlusion
-    if (geometry && !geometry.getAttribute('uv2') && geometry.getAttribute('uv')) {
-      geometry.setAttribute('uv2', geometry.getAttribute('uv').clone())
-    }
   }
 
   material.vertexColors = false

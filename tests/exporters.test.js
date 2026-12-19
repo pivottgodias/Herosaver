@@ -410,6 +410,55 @@ describe('file exporters', () => {
     expect(file.meshes.length).toBeGreaterThanOrEqual(3)
     expect(downloadName).toBe('Mixed.gltf')
   })
+
+  it('strips frustum-culling corners so exported bounds stay on the character', async () => {
+    const positions = []
+    const indices = []
+    for (let i = 0; i < 200; i++) {
+      positions.push((i % 20) * 0.05, Math.floor(i / 20) * 0.05, 0)
+    }
+    for (let i = 0; i < 197; i++) indices.push(i, i + 1, i + 2)
+    const cornerStart = 200
+    const corners = [
+      -29951, -30814, -29354,
+      29951, -30814, -29354,
+      -29951, 30814, -29354,
+      29951, 30814, -29354,
+      -29951, -30814, 29352,
+      29951, -30814, 29352,
+      -29951, 30814, 29352,
+      29951, 30814, 29352
+    ]
+    for (let i = 0; i < corners.length; i += 3) positions.push(corners[i], corners[i + 1], corners[i + 2])
+    indices.push(0, 1, cornerStart)
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    geometry.setIndex(indices)
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial())
+    mesh.name = 'bodyUpper'
+    makeCharacter([mesh], { name: 'Bounds' })
+
+    await window.saveGlb()
+    const bytes = await lastBytes()
+    const jsonLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(12, true)
+    const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)))
+    const accessor = json.accessors[json.meshes[0].primitives[0].attributes.POSITION]
+    expect(accessor.count).toBe(199)
+    for (const value of accessor.min.concat(accessor.max)) {
+      expect(Math.abs(value)).toBeLessThan(50)
+    }
+
+    window.saveObj()
+    const vertices = objVertices(await lastText())
+    expect(vertices.length).toBe(199)
+    for (const vertex of vertices) {
+      expect(Math.max(Math.abs(vertex[0]), Math.abs(vertex[1]), Math.abs(vertex[2]))).toBeLessThan(50)
+    }
+
+    window.saveStl()
+    const stl = await lastText()
+    expect(stl).not.toMatch(/299510|308140|293540/)
+  })
 })
 
 describe('Hero Forge renderkit geometries', () => {

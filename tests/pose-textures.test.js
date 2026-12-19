@@ -712,10 +712,32 @@ describe('glTF attribute counts', () => {
     const names = Object.keys(primitive.attributes)
     expect(names.some(name => name === '_INSTANCEINDEX' || name.startsWith('_COLOR'))).toBe(false)
     const positionCount = json.accessors[primitive.attributes.POSITION].count
-    expect(positionCount).toBe(vertexCount)
+    expect(positionCount).toBe(3)
     for (const name of names) {
       expect(json.accessors[primitive.attributes[name]].count).toBe(positionCount)
     }
+  })
+
+  it('marks cropped canvases flipY so glTF samples them upright', () => {
+    const texture = new THREE.DataTexture(new Uint8Array([
+      255, 0, 0, 255,
+      0, 255, 0, 255,
+      0, 0, 255, 255,
+      255, 255, 0, 255
+    ]), 2, 2)
+    texture.needsUpdate = true
+    const mesh = triangle('face')
+    mesh.material = {
+      uniforms: {
+        colorAtlasMap: { value: texture },
+        occlusionMap: { value: texture }
+      }
+    }
+    const material = materialFromHost(mesh, mesh.geometry)
+    expect(material.map.flipY).toBe(true)
+    expect(material.aoMap.flipY).toBe(true)
+    expect(material.aoMap.channel).toBe(0)
+    expect(mesh.geometry.getAttribute('uv2')).toBeUndefined()
   })
 
   it('writes a PNG whose pixels round-trip', () => {
