@@ -906,4 +906,120 @@ describe('glTF attribute counts', () => {
     const png = encodePng(rgba, 2, 1)
     expect(Array.from(png.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10])
   })
+
+  it('exports an unrigged Mixamo rest-pose FBX with textures', () => {
+    const rootBone = new THREE.Bone()
+    rootBone.name = 'root'
+    const head = new THREE.Bone()
+    head.name = 'head'
+    head.position.set(0, 2.1, 0)
+    const tooth = new THREE.Bone()
+    tooth.name = 'teeth_TOP_L3_5004_bind_jnt'
+    head.add(tooth)
+    rootBone.add(head)
+
+    const texture = new THREE.DataTexture(new Uint8Array([
+      255, 0, 0, 255,
+      0, 255, 0, 255,
+      0, 0, 255, 255,
+      255, 255, 0, 255
+    ]), 2, 2)
+    texture.needsUpdate = true
+    const bodyGeometry = new THREE.BufferGeometry()
+    bodyGeometry.setAttribute('position', new THREE.Float32BufferAttribute([
+      -0.3, 0, -0.2,
+      0.3, 0, -0.2,
+      0, 2.2, 0.4
+    ], 3))
+    bodyGeometry.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0.5, 1], 2))
+    bodyGeometry.setAttribute('skin0', new THREE.Float32BufferAttribute([
+      0, 1, 0, 0,
+      0, 1, 0, 0,
+      1, 1, 0, 0
+    ], 4))
+    bodyGeometry.skinNames = ['skin0']
+    const body = new THREE.SkinnedMesh(bodyGeometry, {
+      type: 'RawShaderMaterial',
+      uniforms: { colorAtlasMap: { value: texture } }
+    })
+    body.name = 'body'
+    body.add(rootBone)
+    const skeleton = new THREE.Skeleton([rootBone, head, tooth])
+    body.bind(skeleton)
+
+    const teethGeometry = new THREE.BufferGeometry()
+    teethGeometry.setAttribute('position', new THREE.Float32BufferAttribute([
+      -0.07, -0.04, -0.13,
+      0.07, -0.04, -0.13,
+      0, 0.02, 0.01
+    ], 3))
+    teethGeometry.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0.5, 1], 2))
+    teethGeometry.setAttribute('skin0', new THREE.Float32BufferAttribute([
+      2, 1, 0, 0,
+      2, 1, 0, 0,
+      2, 1, 0, 0
+    ], 4))
+    teethGeometry.skinNames = ['skin0']
+    const teeth = new THREE.SkinnedMesh(teethGeometry, {
+      type: 'RawShaderMaterial',
+      uniforms: { colorAtlasMap: { value: texture } }
+    })
+    teeth.name = 'teethHumanUpperMiddle'
+    teeth.bind(skeleton)
+
+    const rim = triangle('baseRim')
+    rootBone.updateMatrixWorld(true)
+    skeleton.update()
+    skeleton.boneInverses[2].identity()
+    // Live pose differs from rest so a posed bake would move the head.
+    head.position.set(0, 3.0, 0)
+    rootBone.updateMatrixWorld(true)
+    skeleton.boneMatrices = rowMajorBoneMatrices(skeleton)
+    skeleton.update = () => {
+      skeleton.boneMatrices = rowMajorBoneMatrices(skeleton)
+    }
+
+    character([body, teeth, rim], 'MixamoHero')
+    expect(window.savemixamo).toBe(window.saveMixamo)
+    const fbx = window.saveMixamo()
+    expect(downloadName).toBe('MixamoHero-mixamo.fbx')
+    expect(fbx).toBeInstanceOf(Uint8Array)
+
+    const nodes = readBinaryFbx(fbx)
+    const modelNames = findNodes(nodes, 'Model').map(model => {
+      const raw = model.props[1]
+      const end = raw.indexOf(0)
+      return new TextDecoder().decode(raw.subarray(0, end < 0 ? raw.length : end))
+    })
+    expect(modelNames).toContain('body')
+    expect(modelNames).toContain('teethHumanUpperMiddle')
+    expect(modelNames).not.toContain('baseRim')
+    expect(findNode(nodes, 'Deformer')).toBeNull()
+    expect(findNode(nodes, 'LimbNode')).toBeNull()
+    const ascii = new TextDecoder().decode(fbx)
+    expect(ascii).not.toContain('LimbNode')
+    expect(ascii).not.toContain('Deformer')
+    expect(ascii).not.toContain('baseRim')
+
+    const vertices = []
+    for (const geometry of findNodes(nodes, 'Geometry')) {
+      const values = findNode(geometry.children, 'Vertices').props[0]
+      for (let i = 0; i < values.length; i += 3) vertices.push([values[i], values[i + 1], values[i + 2]])
+    }
+    const ys = vertices.map(vertex => vertex[1])
+    const zs = vertices.map(vertex => vertex[2])
+    expect(Math.min(...ys)).toBeCloseTo(0, 3)
+    expect(Math.max(...ys)).toBeGreaterThan(100)
+    expect(Math.max(...ys)).toBeLessThan(130)
+    const teethVertices = vertices.filter(vertex => vertex[1] > 90)
+    expect(teethVertices.length).toBeGreaterThan(0)
+    expect(Math.max(...zs)).toBeGreaterThan(Math.min(...zs))
+    expect(Math.max(...zs)).toBeGreaterThan(10)
+
+    const content = findNode(nodes, 'Content').props[0]
+    expect(Array.from(content.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47])
+
+    window.saveMixamo('Custom')
+    expect(downloadName).toBe('Custom-mixamo.fbx')
+  })
 })

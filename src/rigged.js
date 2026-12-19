@@ -1,6 +1,7 @@
 import {
   Bone,
   BufferAttribute,
+  Group,
   Matrix4,
   Mesh,
   Quaternion,
@@ -27,6 +28,8 @@ import {
 
 // Rigged glTF is authored in meters. A Hero Forge human is about 3.3 units tall.
 export const RIG_EXPORT_SCALE = 0.5
+// Mixamo Auto-Rigger expects centimeters. A 1.65 m rest-pose human becomes 165 cm.
+export const MIXAMO_EXPORT_SCALE = 100
 
 function isBone (object) {
   return !!(object && (object.isBone || object.type === 'Bone'))
@@ -492,4 +495,59 @@ export function buildRiggedGroup (character, materialFor) {
 
   scene.updateMatrixWorld(true)
   return scene
+}
+
+function meshBounds (meshes) {
+  const bounds = {
+    minX: Infinity,
+    minY: Infinity,
+    minZ: Infinity,
+    maxX: -Infinity,
+    maxY: -Infinity,
+    maxZ: -Infinity
+  }
+  for (const mesh of meshes) {
+    const position = mesh.geometry.getAttribute('position')
+    for (let i = 0; i < position.count; i++) {
+      const x = position.getX(i)
+      const y = position.getY(i)
+      const z = position.getZ(i)
+      if (x < bounds.minX) bounds.minX = x
+      if (y < bounds.minY) bounds.minY = y
+      if (z < bounds.minZ) bounds.minZ = z
+      if (x > bounds.maxX) bounds.maxX = x
+      if (y > bounds.maxY) bounds.maxY = y
+      if (z > bounds.maxZ) bounds.maxZ = z
+    }
+  }
+  return bounds
+}
+
+// Unskinned rest-pose meshes for Mixamo. Hero Forge rest pose is already +Y up
+// and +Z forward, which matches Mixamo's camera, so the meshes stay upright.
+export function buildMixamoGroup (character, materialFor) {
+  const rigged = buildRiggedGroup(character, materialFor)
+  const group = new Group()
+  const meshes = []
+  rigged.traverse(item => {
+    if (!item.isMesh || !item.geometry || !item.geometry.getAttribute('position')) return
+    const geometry = item.geometry.clone()
+    geometry.deleteAttribute('skinIndex')
+    geometry.deleteAttribute('skinWeight')
+    const mesh = new Mesh(geometry, item.material)
+    mesh.name = item.name || 'mesh'
+    meshes.push(mesh)
+    group.add(mesh)
+  })
+  if (!meshes.length) return group
+
+  const bounds = meshBounds(meshes)
+  const centerX = (bounds.minX + bounds.maxX) / 2
+  const centerZ = (bounds.minZ + bounds.maxZ) / 2
+  for (const mesh of meshes) {
+    mesh.geometry.translate(-centerX, -bounds.minY, -centerZ)
+    mesh.geometry.scale(MIXAMO_EXPORT_SCALE, MIXAMO_EXPORT_SCALE, MIXAMO_EXPORT_SCALE)
+    finalizeGeometry(mesh.geometry)
+  }
+  return group
 }

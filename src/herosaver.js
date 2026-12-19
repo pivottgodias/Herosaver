@@ -3,7 +3,7 @@ import { OBJExporter } from 'three/addons/exporters/OBJExporter.js'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import { EXPORT_ORIENTATION, Y_UP_ORIENTATION, getCharacter, getName, process } from './utils.js'
 import { logTextureCapture, materialFromHost, resetTextureCache } from './textures.js'
-import { buildRiggedGroup } from './rigged.js'
+import { buildMixamoGroup, buildRiggedGroup } from './rigged.js'
 import { exportFbx } from './fbx.js'
 import { saveBlob } from './download.js'
 
@@ -125,3 +125,17 @@ window.saveFbx = (name, subdivisions) => {
   saveBlob(fbx, `${args.name}.fbx`, 'application/octet-stream')
   return fbx
 }
+
+// Unrigged rest-pose FBX for Mixamo Auto-Rigger. No skeleton is written.
+window.saveMixamo = name => {
+  const character = getCharacter()
+  const exportName = (typeof name === 'string' && name) ? name : getName()
+  resetTextureCache()
+  const group = buildMixamoGroup(character, materialFromHost)
+  logTextureCapture()
+  const fbx = exportFbx(group, exportName)
+  saveBlob(fbx, `${exportName}-mixamo.fbx`, 'application/octet-stream')
+  return fbx
+}
+
+window.savemixamo = window.saveMixamo

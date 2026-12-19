@@ -160,6 +160,9 @@ describe('window.CK access', () => {
     expect(window.saveJson).toBeTypeOf('function')
     expect(window.saveGlb).toBeTypeOf('function')
     expect(window.saveGltf).toBeTypeOf('function')
+    expect(window.saveFbx).toBeTypeOf('function')
+    expect(window.saveMixamo).toBeTypeOf('function')
+    expect(window.savemixamo).toBe(window.saveMixamo)
   })
 
   it('throws and logs a clear error when window.CK.character is missing', () => {

@@ -31,6 +31,7 @@ Drag one of these to your bookmark bar after you replace `COMMIT`:
 - Hero GLB: `javascript:(() => fetch('https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveGlb()))()`
 - Hero GLTF: `javascript:(() => fetch('https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveGltf()))()`
 - Hero FBX: `javascript:(() => fetch('https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveFbx()))()`
+- Hero Mixamo: `javascript:(() => fetch('https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js').then(r => r.text()).then(eval).then(() => saveMixamo()))()`
 
 Open the character page, click the bookmark, and the browser downloads the file.
 
@@ -50,6 +51,7 @@ g().then(() => saveObj())
 g().then(() => saveGlb())
 g().then(() => saveGltf())
 g().then(() => saveFbx())
+g().then(() => saveMixamo())
 
 // viewer configuration JSON (not a baked mesh)
 g().then(() => saveJson())
@@ -59,7 +61,7 @@ g().then(() => saveStl(2))
 g().then(() => saveGlb(2))
 ```
 
-`saveStl`, `saveObj`, `saveGlb`, `saveGltf`, and `saveFbx` all take that optional smoothing level. Meshes named `base` are left unsmoothed. Meshes named `baseRim` are omitted from every export. `saveGlb` writes a binary `.glb`. `saveGltf` writes a JSON `.gltf`. `saveFbx` writes a binary FBX 7.4 `.fbx` with the posed mesh, UVs, materials, and embedded PNG textures. `saveFbx('Hero')` sets the file name.
+`saveStl`, `saveObj`, `saveGlb`, `saveGltf`, and `saveFbx` all take that optional smoothing level. Meshes named `base` are left unsmoothed. Meshes named `baseRim` are omitted from every export. `saveGlb` writes a binary `.glb`. `saveGltf` writes a JSON `.gltf`. `saveFbx` writes a binary FBX 7.4 `.fbx` with the posed mesh, UVs, materials, and embedded PNG textures. `saveFbx('Hero')` sets the file name. `saveMixamo` writes `${name}-mixamo.fbx`: an unrigged rest-pose FBX with embedded PNG textures, scaled to centimeters, feet on `y = 0`, facing `+Z`, and with no skeleton. `savemixamo` is the same command.
 
 ### Development
 
@@ -72,4 +74,5 @@ g().then(() => saveJson())
 g().then(() => saveStl())
 g().then(() => saveGltf())
 g().then(() => saveFbx())
+g().then(() => saveMixamo())
 ```

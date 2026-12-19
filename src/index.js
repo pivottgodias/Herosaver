@@ -31,3 +31,7 @@ export function saveRiggedGltf (subdivisions) {
 export function saveFbx (name, subdivisions) {
   return window.saveFbx(name, subdivisions)
 }
+
+export function saveMixamo (name) {
+  return window.saveMixamo(name)
+}
