@@ -72,6 +72,8 @@ const atlasCache = new Map()
 
 export function resetTextureCache () {
   atlasCache.clear()
+  exportedMeshes = 0
+  exportedColorMaps = 0
 }
 
 function targetsFromBake (bake) {
@@ -187,15 +189,56 @@ function atlasToTopDown (atlas) {
 }
 
 // Hero Forge packs roughness in R and metalness in G. glTF expects G roughness and B metalness.
+// Alpha 0 is unused atlas padding; roughness 0 there would shade as a mirror.
 export function remapPhysicalPixels (pixels) {
   const rgba = new Uint8Array(pixels.rgba.length)
   for (let i = 0; i < pixels.rgba.length; i += 4) {
     rgba[i] = 255
-    rgba[i + 1] = pixels.rgba[i]
-    rgba[i + 2] = pixels.rgba[i + 1]
+    if (pixels.rgba[i + 3] === 0) {
+      rgba[i + 1] = 180
+      rgba[i + 2] = 0
+    } else {
+      rgba[i + 1] = pixels.rgba[i]
+      rgba[i + 2] = pixels.rgba[i + 1]
+    }
     rgba[i + 3] = 255
   }
   return { rgba, width: pixels.width, height: pixels.height }
+}
+
+export function isBlankPixels (pixels) {
+  if (!pixels || !pixels.rgba || !pixels.width || !pixels.height) return true
+  const rgba = pixels.rgba
+  if (pixels.width === 1 && pixels.height === 1 && rgba[0] === 0 && rgba[1] === 0 && rgba[2] === 0 && rgba[3] === 0) {
+    return true
+  }
+  for (let i = 3; i < rgba.length; i += 4) {
+    if (rgba[i] !== 0) return false
+  }
+  return rgba.length > 0
+}
+
+function isAllZeroPixels (pixels) {
+  if (!pixels || !pixels.rgba) return true
+  for (let i = 0; i < pixels.rgba.length; i++) {
+    if (pixels.rgba[i] !== 0) return false
+  }
+  return true
+}
+
+function hasEmissivePixels (pixels) {
+  if (!pixels || !pixels.rgba) return false
+  for (let i = 0; i < pixels.rgba.length; i += 4) {
+    if (pixels.rgba[i] > 0 || pixels.rgba[i + 1] > 0 || pixels.rgba[i + 2] > 0) return true
+  }
+  return false
+}
+
+let exportedMeshes = 0
+let exportedColorMaps = 0
+
+export function logTextureCapture () {
+  console.log(`Herosaver: exported ${exportedMeshes} meshes (${exportedColorMaps} with color maps)`)
 }
 
 function flipRows (rgba, width, height) {
@@ -361,6 +404,7 @@ export function materialFromHost (mesh, geometry) {
     metalness: 0.05,
     name: (mesh && mesh.name ? mesh.name : 'mesh') + 'Material'
   })
+  exportedMeshes++
   if (!host) return material
 
   const colorMap = uniformTexture(host, 'colorAtlasMap') || host.map
@@ -371,10 +415,19 @@ export function materialFromHost (mesh, geometry) {
   const rect = uniformVector(host, 'uvPosScl')
 
   const albedoPixels = atlasPixels(colorMap, rect)
-  const albedo = canvasTexture(albedoPixels, SRGBColorSpace)
-  if (albedo) material.map = albedo
-  else if (albedoPixels && albedoPixels.width === 1 && albedoPixels.height === 1) {
+  const oneByOne = albedoPixels && albedoPixels.width === 1 && albedoPixels.height === 1
+  if (oneByOne && albedoPixels.rgba[3] > 0) {
     material.color.setRGB(albedoPixels.rgba[0] / 255, albedoPixels.rgba[1] / 255, albedoPixels.rgba[2] / 255)
+  } else if (albedoPixels && !isBlankPixels(albedoPixels) && !(albedoPixels.width === 1 && albedoPixels.height === 1)) {
+    const albedo = canvasTexture(albedoPixels, SRGBColorSpace)
+    if (albedo) {
+      material.map = albedo
+      exportedColorMaps++
+    }
+  } else if (host.color && typeof host.color.r === 'number') {
+    material.color.setRGB(host.color.r, host.color.g, host.color.b)
+  } else {
+    material.color.set(0xcccccc)
   }
   if (geometry && !geometry.getAttribute('uv') && geometry.getAttribute('uv2')) {
     geometry.setAttribute('uv', geometry.getAttribute('uv2'))
@@ -382,14 +435,16 @@ export function materialFromHost (mesh, geometry) {
   const normal = canvasTexture(texturePixels(normalMap), NoColorSpace)
   if (normal) material.normalMap = normal
   const physicalPixels = atlasPixels(physicalMap, rect)
-  const physical = canvasTexture(physicalPixels && remapPhysicalPixels(physicalPixels), NoColorSpace)
+  const physicalPlaceholder = !physicalPixels || (physicalPixels.width === 1 && physicalPixels.height === 1) || isAllZeroPixels(physicalPixels)
+  const physical = physicalPlaceholder ? null : canvasTexture(remapPhysicalPixels(physicalPixels), NoColorSpace)
   if (physical) {
     material.roughnessMap = physical
     material.metalnessMap = physical
     material.roughness = 1
     material.metalness = 1
   }
-  const emissive = canvasTexture(atlasPixels(emissiveMap, rect), SRGBColorSpace)
+  const emissivePixels = atlasPixels(emissiveMap, rect)
+  const emissive = hasEmissivePixels(emissivePixels) ? canvasTexture(emissivePixels, SRGBColorSpace) : null
   if (emissive) {
     material.emissiveMap = emissive
     material.emissive.set(0xffffff)
@@ -402,9 +457,6 @@ export function materialFromHost (mesh, geometry) {
     }
   }
 
-  if (!material.map && host.color && typeof host.color.r === 'number') {
-    material.color.setRGB(host.color.r, host.color.g, host.color.b)
-  }
   material.vertexColors = false
   return material
 }

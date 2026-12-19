@@ -426,15 +426,22 @@ describe('textures and FBX', () => {
     expect(model.children.some(item => item.name === 'Version' && item.props[0] === 232)).toBe(true)
   })
 
-  it('exports a 1x1 color atlas as a base color texture', async () => {
+  it('exports a 1x1 color atlas as a base color factor', async () => {
     const texture = new THREE.DataTexture(new Uint8Array([32, 64, 128, 255]), 1, 1)
     texture.needsUpdate = true
-    character([texturedMesh('eyeR', texture)], 'Eye')
+    const mesh = texturedMesh('eyeR', texture)
+    character([mesh], 'Eye')
+    const material = materialFromHost(mesh, mesh.geometry)
+    expect(material.map).toBeFalsy()
+    expect(material.color.r).toBeCloseTo(32 / 255, 5)
+    expect(material.color.g).toBeCloseTo(64 / 255, 5)
+    expect(material.color.b).toBeCloseTo(128 / 255, 5)
     await window.saveGlb()
     const bytes = await lastBytes()
     const jsonLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(12, true)
     const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)))
-    expect(json.materials[0].pbrMetallicRoughness.baseColorTexture).toBeTruthy()
+    expect(json.materials[0].pbrMetallicRoughness.baseColorTexture).toBeUndefined()
+    expect(json.materials[0].pbrMetallicRoughness.baseColorFactor).toBeTruthy()
   })
 
   it('reads a GPU-only atlas back through the renderer', async () => {
@@ -530,6 +537,44 @@ describe('textures and FBX', () => {
       rgba: Uint8Array.of(10, 20, 30, 40)
     })
     expect(Array.from(remapped.rgba)).toEqual([255, 10, 20, 255])
+  })
+
+  it('skips blank 1x1 atlas placeholders and keeps padding from becoming a mirror', async () => {
+    const placeholder = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1)
+    placeholder.needsUpdate = true
+    const mesh = texturedMesh('bodyLower', placeholder)
+    character([mesh], 'Placeholder')
+    const material = materialFromHost(mesh, mesh.geometry)
+    expect(material.map).toBeFalsy()
+    expect(material.roughnessMap).toBeFalsy()
+    expect(material.metalnessMap).toBeFalsy()
+    expect(material.roughness).toBeCloseTo(0.7, 5)
+    expect(material.metalness).toBeCloseTo(0.05, 5)
+    expect(material.emissiveMap).toBeFalsy()
+    expect(material.emissive.r).toBe(0)
+    expect(material.emissive.g).toBe(0)
+    expect(material.emissive.b).toBe(0)
+    expect(material.color.getHex()).toBe(0xcccccc)
+
+    const padding = remapPhysicalPixels({
+      width: 2,
+      height: 1,
+      rgba: Uint8Array.of(0, 0, 0, 0, 40, 10, 0, 255)
+    })
+    expect(padding.rgba[1]).toBe(180)
+    expect(padding.rgba[2]).toBe(0)
+    expect(padding.rgba[5]).toBe(40)
+    expect(padding.rgba[6]).toBe(10)
+
+    await window.saveGlb()
+    const bytes = await lastBytes()
+    const jsonLength = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(12, true)
+    const json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)))
+    const pbr = json.materials[0].pbrMetallicRoughness
+    expect(pbr.baseColorTexture).toBeUndefined()
+    expect(pbr.metallicRoughnessTexture).toBeUndefined()
+    expect(json.materials[0].emissiveTexture).toBeUndefined()
+    expect(json.materials[0].emissiveFactor).toBeUndefined()
   })
 
   it('reads the painted atlas from CK.renderManager and crops each mesh once', async () => {
