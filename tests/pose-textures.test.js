@@ -133,7 +133,7 @@ function readBinaryFbx (bytes) {
   expect(magic).toBe('Kaydara FBX Binary  \u0000')
   expect(bytes[21]).toBe(0x1a)
   expect(bytes[22]).toBe(0)
-  expect(view.getUint32(23, true)).toBe(7400)
+  expect(view.getUint32(23, true)).toBe(7300)
 
   function readProp (offset) {
     const type = String.fromCharCode(bytes[offset])
@@ -200,7 +200,9 @@ function readBinaryFbx (bytes) {
     nodes.push(item.node)
   }
   expect(Array.from(bytes.subarray(bytes.length - 16))).toEqual([0xf8, 0x5a, 0x8c, 0x6a, 0xde, 0xf5, 0xd9, 0x7e, 0xec, 0xe9, 0x0c, 0xe3, 0x75, 0x8f, 0x29, 0x0b])
-  expect(view.getUint32(bytes.length - 16 - 120 - 4, true)).toBe(7400)
+  expect(view.getUint32(bytes.length - 16 - 120 - 4, true)).toBe(7300)
+  const header = findNode(nodes, 'FBXHeaderExtension')
+  expect(findNode(header.children, 'FBXVersion').props[0]).toBe(7300)
   return nodes
 }
 
@@ -984,8 +986,10 @@ describe('glTF attribute counts', () => {
     const fbx = window.saveMixamo()
     expect(downloadName).toBe('MixamoHero-mixamo.fbx')
     expect(fbx).toBeInstanceOf(Uint8Array)
+    expect(new DataView(fbx.buffer, fbx.byteOffset, fbx.byteLength).getUint32(23, true)).toBe(7300)
 
     const nodes = readBinaryFbx(fbx)
+    expect(findNode(findNode(nodes, 'FBXHeaderExtension').children, 'FBXVersion').props[0]).toBe(7300)
     const modelNames = findNodes(nodes, 'Model').map(model => {
       const raw = model.props[1]
       const end = raw.indexOf(0)

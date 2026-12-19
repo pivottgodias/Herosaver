@@ -1,7 +1,8 @@
-// Binary FBX 7.4 writer. Blender's importer rejects ASCII FBX.
+// Binary FBX 2013 (7.3 / 7300) writer. Mixamo rejects FBX 2014 and later.
+// Node records use the 32-bit layout shared by versions 7100 through 7400.
 // Array properties stay uncompressed so the bundle needs no zlib.
 
-const VERSION = 7400
+const VERSION = 7300
 const HEAD_MAGIC = Uint8Array.of(
   0x4b, 0x61, 0x79, 0x64, 0x61, 0x72, 0x61, 0x20, 0x46, 0x42, 0x58, 0x20,
   0x42, 0x69, 0x6e, 0x61, 0x72, 0x79, 0x20, 0x20, 0x00, 0x1a, 0x00

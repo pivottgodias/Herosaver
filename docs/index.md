@@ -61,7 +61,7 @@ g().then(() => saveStl(2))
 g().then(() => saveGlb(2))
 ```
 
-`saveStl`, `saveObj`, `saveGlb`, `saveGltf`, and `saveFbx` all take that optional smoothing level. Meshes named `base` are left unsmoothed. Meshes named `baseRim` are omitted from every export. `saveGlb` writes a binary `.glb`. `saveGltf` writes a JSON `.gltf`. `saveFbx` writes a binary FBX 7.4 `.fbx` with the posed mesh, UVs, materials, and embedded PNG textures. `saveFbx('Hero')` sets the file name. `saveMixamo` writes `${name}-mixamo.fbx`: an unrigged rest-pose FBX with embedded PNG textures, scaled to centimeters, feet on `y = 0`, facing `+Z`, and with no skeleton. `savemixamo` is the same command.
+`saveStl`, `saveObj`, `saveGlb`, `saveGltf`, and `saveFbx` all take that optional smoothing level. Meshes named `base` are left unsmoothed. Meshes named `baseRim` are omitted from every export. `saveGlb` writes a binary `.glb`. `saveGltf` writes a JSON `.gltf`. `saveFbx` writes a binary FBX 2013 (7.3) `.fbx` with the posed mesh, UVs, materials, and embedded PNG textures. `saveFbx('Hero')` sets the file name. `saveMixamo` writes `${name}-mixamo.fbx`: an unrigged rest-pose FBX with embedded PNG textures, scaled to centimeters, feet on `y = 0`, facing `+Z`, and with no skeleton. `savemixamo` is the same command.
 
 ### Development
 
