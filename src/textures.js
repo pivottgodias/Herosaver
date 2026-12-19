@@ -451,12 +451,12 @@ function uniformVec3 (material, name, fallback) {
   return [r, g, b]
 }
 
-// texturePixels is top-down: row 0 is v = 1. WebGL v = 0 is the last row.
-export function sampleBilinear (pixels, u, v) {
+// flipY true: row 0 is v = 1. flipY false, as on DataTexture: row 0 is v = 0.
+export function sampleBilinear (pixels, u, v, flipY = true) {
   const width = pixels.width
   const height = pixels.height
   const fx = clamp01(u) * (width - 1)
-  const fy = (1 - clamp01(v)) * (height - 1)
+  const fy = (flipY ? (1 - clamp01(v)) : clamp01(v)) * (height - 1)
   const x0 = Math.floor(fx)
   const y0 = Math.floor(fy)
   const x1 = Math.min(width - 1, x0 + 1)
@@ -502,8 +502,12 @@ export function isProceduralEye (host) {
 // Bake Hero Forge's procedural eye shader into a 512×512 sRGB texture.
 export function bakeEyeTextures (host) {
   if (!isProceduralEye(host)) return null
-  const scleraPixels = texturePixels(uniformTexture(host, 'scleraTexture'))
-  const irisPixels = texturePixels(uniformTexture(host, 'irisAndDistanceTexture'))
+  const scleraTex = uniformTexture(host, 'scleraTexture')
+  const irisTex = uniformTexture(host, 'irisAndDistanceTexture')
+  const scleraPixels = texturePixels(scleraTex)
+  const irisPixels = texturePixels(irisTex)
+  const scleraFlipY = !!(scleraTex && scleraTex.flipY !== false)
+  const irisFlipY = !!(irisTex && irisTex.flipY !== false)
   const irisSize = Math.max(uniformFloat(host, 'irisSize', 0.35), 1e-3)
   const irisRotate = uniformFloat(host, 'irisRotate', 0)
   const limbus = uniformFloat(host, 'limbus', 0.18)
@@ -529,7 +533,7 @@ export function bakeEyeTextures (host) {
     for (let px = 0; px < size; px++) {
       const u = (px + 0.5) / size
       const v = 1 - (py + 0.5) / size
-      const tS = scleraPixels ? sampleBilinear(scleraPixels, u, v)[0] : 1
+      const tS = scleraPixels ? sampleBilinear(scleraPixels, u, v, scleraFlipY)[0] : 1
       const sw0 = clamp01(1 - 2 * tS)
       const sw1 = clamp01(1 - Math.abs(-2 * tS + 1))
       const sw2 = clamp01(2 * tS - 1)
@@ -545,8 +549,8 @@ export function bakeEyeTextures (host) {
       const iu = (cosR * dx + sinR * dy) / irisSize + 0.5
       const iv = (-sinR * dx + cosR * dy) / irisSize + 0.5
       if (irisPixels && iu > 0 && iu < 1 && iv > 0 && iv < 1) {
-        const irisRamp = sampleBilinear(irisPixels, iu, iv * 0.5)
-        const irisDist = sampleBilinear(irisPixels, iu, iv * 0.5 + 0.5)
+        const irisRamp = sampleBilinear(irisPixels, iu, iv * 0.5, irisFlipY)
+        const irisDist = sampleBilinear(irisPixels, iu, iv * 0.5 + 0.5, irisFlipY)
         const radius = 1 - irisDist[0] * 2
         let irisA = irisRamp[3]
         if (irisA > 0.55) {

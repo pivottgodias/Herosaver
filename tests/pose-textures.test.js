@@ -772,12 +772,12 @@ describe('glTF attribute counts', () => {
     for (let y = 0; y < 8; y++) {
       for (let x = 0; x < 8; x++) {
         const i = (y * 8 + x) * 4
-        if (y < 4) {
+        if (y >= 4) {
           iris[i] = 128
           iris[i + 3] = 255
         } else {
           iris[i] = 128
-          iris[i + 3] = (x >= 3 && x <= 4 && y >= 5 && y <= 6) ? 255 : 128
+          iris[i + 3] = (x >= 3 && x <= 4 && y >= 1 && y <= 2) ? 255 : 128
         }
       }
     }
@@ -833,6 +833,60 @@ describe('glTF attribute counts', () => {
     expect(material.roughness).toBeCloseTo(0.12, 5)
     expect(material.metalness).toBe(0)
     expect(material.roughnessMap).toBeFalsy()
+  })
+
+  it('samples a flipY false iris DataTexture from the ramp half', () => {
+    const iris = new Uint8Array(8 * 8 * 4)
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        const i = (y * 8 + x) * 4
+        if (y < 4) {
+          // v = 0..0.5 lives in rows 0..H/2-1 when flipY is false.
+          iris[i] = 128
+          iris[i + 3] = (x >= 3 && x <= 4 && y >= 1 && y <= 2) ? 255 : 128
+        } else {
+          iris[i] = 128
+          iris[i + 3] = 255
+        }
+      }
+    }
+    const irisTexture = new THREE.DataTexture(iris, 8, 8)
+    irisTexture.flipY = false
+    irisTexture.needsUpdate = true
+    const baked = bakeEyeTextures({
+      uniforms: {
+        irisAndDistanceTexture: { value: irisTexture },
+        irisSize: { value: 0.35 },
+        irisRotate: { value: 0 },
+        limbus: { value: 0.18 },
+        iris0: { value: [0.1, 0.2, 0.8] },
+        iris1: { value: [0.15, 0.55, 0.2] },
+        iris2: { value: [0.05, 0.1, 0.05] },
+        sclera0: { value: [0.92, 0.9, 0.84] },
+        sclera1: { value: [0.7, 0.7, 0.7] },
+        sclera2: { value: [0.4, 0.4, 0.4] },
+        pupil: { value: [0.02, 0.02, 0.02] }
+      }
+    })
+    const pixel = (px, py) => {
+      const i = (py * 512 + px) * 4
+      return [baked.map.rgba[i], baked.map.rgba[i + 1], baked.map.rgba[i + 2]]
+    }
+    const irisPixel = pixel(256, 317)
+    const pupilPixel = pixel(256, 256)
+    expect(pupilPixel[0]).toBeLessThan(20)
+    expect(irisPixel[1]).toBeGreaterThan(pupilPixel[1])
+    let dark = 0
+    let colored = 0
+    for (let py = 180; py < 332; py++) {
+      for (let px = 180; px < 332; px++) {
+        const sample = pixel(px, py)
+        if (sample[0] < 20 && sample[1] < 20 && sample[2] < 20) dark++
+        else if (sample[1] > 80) colored++
+      }
+    }
+    expect(dark).toBeGreaterThan(0)
+    expect(colored).toBeGreaterThan(dark)
   })
 
   it('writes a PNG whose pixels round-trip', () => {
