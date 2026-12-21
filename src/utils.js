@@ -9,6 +9,23 @@ export const MAX_SUBDIVISION_TRIANGLES = 200000
 
 const SKIP_SMOOTH_NAMES = new Set(['base', 'baseRim'])
 
+function materialHidesMesh (material) {
+  if (!material) return false
+  if (material.visible === false) return true
+  if (material.colorWrite === false) return true
+  return material.transparent === true && material.opacity === 0
+}
+
+// Hero Forge parents unnamed overlay meshes under bodyLower/bodyUpper. Those
+// duplicates Z-fight in Blender. Unnamed meshes under a Group or Scene stay.
+export function skipExportMesh (mesh) {
+  if (!mesh || !mesh.isMesh) return true
+  if (mesh.name && mesh.name.toLowerCase() === 'baserim') return true
+  if (!mesh.name && mesh.parent && mesh.parent.isMesh) return true
+  const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+  return materials.some(materialHidesMesh)
+}
+
 const _scale = new Matrix4().makeScale(10, 10, 10)
 const _rotation = new Matrix4().makeRotationX(Math.PI / 2)
 
@@ -820,7 +837,7 @@ export function process (object3d, smooth, mirroredPose, options) {
 
   object3d.traverseVisible(mesh => {
     if (!mesh || !mesh.isMesh) return
-    if (mesh.name && mesh.name.toLowerCase() === 'baserim') return
+    if (skipExportMesh(mesh)) return
     if (!hasPositionData(mesh.geometry)) {
       console.warn('Herosaver: skipping unsupported geometry on mesh', mesh.name || mesh.type || mesh)
       return

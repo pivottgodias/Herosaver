@@ -201,8 +201,18 @@ function readBinaryFbx (bytes) {
   }
   expect(Array.from(bytes.subarray(bytes.length - 16))).toEqual([0xf8, 0x5a, 0x8c, 0x6a, 0xde, 0xf5, 0xd9, 0x7e, 0xec, 0xe9, 0x0c, 0xe3, 0x75, 0x8f, 0x29, 0x0b])
   expect(view.getUint32(bytes.length - 16 - 120 - 4, true)).toBe(7300)
+  const versionAt = bytes.length - 16 - 120 - 4
+  expect((versionAt % 16)).toBe(4)
   const header = findNode(nodes, 'FBXHeaderExtension')
   expect(findNode(header.children, 'FBXVersion').props[0]).toBe(7300)
+  expect(findNode(header.children, 'CreationTimeStamp')).toBeTruthy()
+  expect(findNode(header.children, 'FileId')).toBeNull()
+  expect(nodes.some(item => item.name === 'FileId')).toBe(true)
+  expect(nodes.some(item => item.name === 'CreationTime')).toBe(true)
+  expect(nodes.some(item => item.name === 'Creator')).toBe(true)
+  expect(nodes.some(item => item.name === 'References')).toBe(true)
+  expect(findNode(nodes, 'Takes')).toBeTruthy()
+  expect(new TextDecoder().decode(findNode(findNode(nodes, 'Takes').children, 'Current').props[0])).toBe('')
   return nodes
 }
 

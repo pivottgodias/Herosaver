@@ -1091,6 +1091,116 @@ describe('file exporters', () => {
     expect(recovered.elements[13]).toBeCloseTo(skin.elements[13] * 0.5, 3)
     expect(recovered.elements[0]).toBeCloseTo(skin.elements[0], 3)
   })
+
+  it('skips unnamed child meshes and hidden materials', async () => {
+    const body = triangleMesh('body')
+    const overlay = triangleMesh('')
+    overlay.name = ''
+    body.add(overlay)
+    const hidden = triangleMesh('hidden')
+    hidden.material = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0 })
+    const loose = triangleMesh('')
+    loose.name = ''
+    const group = new THREE.Group()
+    group.add(loose)
+    makeCharacter([body, hidden, group], { name: 'Filter' })
+
+    window.saveObj()
+    const obj = await lastText()
+    expect(obj).toContain('o body')
+    expect(obj).toContain('o mesh')
+    expect(obj).not.toContain('o hidden')
+
+    const rigged = buildRiggedGroup(window.CK.character)
+    const names = []
+    rigged.traverse(item => { if (item.isMesh) names.push(item.name) })
+    expect(names).toContain('body')
+    expect(names).toContain('mesh')
+    expect(names).not.toContain('hidden')
+    expect(names.filter(name => name === 'mesh')).toHaveLength(1)
+  })
+
+  it('lifts a local-space bird wing onto the body in rest pose', () => {
+    const rootBone = new THREE.Bone()
+    rootBone.name = 'root'
+    const chest = new THREE.Bone()
+    chest.name = 'chest'
+    chest.position.set(0, 1.4, 0)
+    const wing = new THREE.Bone()
+    wing.name = 'wing'
+    chest.add(wing)
+    rootBone.add(chest)
+
+    const bodyGeometry = new THREE.BufferGeometry()
+    bodyGeometry.setAttribute('position', new THREE.Float32BufferAttribute([
+      -0.2, 1.2, 0,
+      0.2, 1.2, 0,
+      0, 1.6, 0
+    ], 3))
+    bodyGeometry.setAttribute('skin0', new THREE.Float32BufferAttribute([
+      1, 1, 0, 0,
+      1, 1, 0, 0,
+      1, 1, 0, 0
+    ], 4))
+    bodyGeometry.skinNames = ['skin0']
+    const body = new THREE.SkinnedMesh(bodyGeometry, new THREE.MeshBasicMaterial())
+    body.name = 'body'
+    body.add(rootBone)
+    const skeleton = new THREE.Skeleton([rootBone, chest, wing])
+    body.bind(skeleton)
+
+    const wingGeometry = new THREE.BufferGeometry()
+    wingGeometry.setAttribute('position', new THREE.Float32BufferAttribute([
+      0, 0, 0,
+      0.4, 0, 0,
+      0, 0.1, 0
+    ], 3))
+    wingGeometry.setAttribute('skin0', new THREE.Float32BufferAttribute([
+      2, 1, 0, 0,
+      2, 1, 0, 0,
+      2, 1, 0, 0
+    ], 4))
+    wingGeometry.skinNames = ['skin0']
+    const wingMesh = new THREE.SkinnedMesh(wingGeometry, new THREE.MeshBasicMaterial())
+    wingMesh.name = 'birdWing'
+    wingMesh.bind(skeleton)
+
+    rootBone.updateMatrixWorld(true)
+    skeleton.update()
+    skeleton.boneInverses[2].identity()
+    const packed = new Float32Array(skeleton.bones.length * 16)
+    for (let i = 0; i < skeleton.bones.length; i++) {
+      const matrix = new THREE.Matrix4().multiplyMatrices(skeleton.bones[i].matrixWorld, skeleton.boneInverses[i])
+      const e = matrix.elements
+      const o = i * 16
+      packed[o] = e[0]; packed[o + 1] = e[4]; packed[o + 2] = e[8]; packed[o + 3] = e[12]
+      packed[o + 4] = e[1]; packed[o + 5] = e[5]; packed[o + 6] = e[9]; packed[o + 7] = e[13]
+      packed[o + 8] = e[2]; packed[o + 9] = e[6]; packed[o + 10] = e[10]; packed[o + 11] = e[14]
+    }
+    skeleton.boneMatrices = packed
+    skeleton.update = () => { skeleton.boneMatrices = packed }
+
+    const root = new THREE.Group()
+    root.add(body)
+    root.add(wingMesh)
+    root.updateMatrixWorld(true)
+    const rigged = buildRiggedGroup(root)
+    const wingNode = rigged.getObjectByName('birdWing')
+    const restVertex = new THREE.Vector3().fromBufferAttribute(wingNode.geometry.getAttribute('position'), 1)
+    expect(restVertex.y).toBeGreaterThan(0.5)
+    expect(restVertex.x).toBeGreaterThan(0.1)
+
+    const wingBone = rigged.getObjectByName('wing')
+    const wingIndex = wingNode.skeleton.bones.indexOf(wingBone)
+    const posed = restVertex.clone()
+    posed.applyMatrix4(new THREE.Matrix4().multiplyMatrices(wingBone.matrixWorld, wingNode.skeleton.boneInverses[wingIndex]))
+    const expected = new THREE.Vector3(0.4, 0, 0).multiplyScalar(0.5).applyMatrix4(
+      new THREE.Matrix4().makeTranslation(0, 1.4 * 0.5, 0)
+    )
+    expect(posed.x).toBeCloseTo(expected.x, 3)
+    expect(posed.y).toBeCloseTo(expected.y, 3)
+    expect(posed.z).toBeCloseTo(expected.z, 3)
+  })
 })
 
 describe('Hero Forge renderkit geometries', () => {

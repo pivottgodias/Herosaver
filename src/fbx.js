@@ -32,12 +32,17 @@ function objectName (name, cls) {
   return `${name}\u0000\u0001${cls}`
 }
 
-function prop70 (name, type, label, values) {
-  const props = [pString(name), pString(type), pString(label), pString('A')]
+function prop70 (name, type, label, values, flags = '') {
+  const props = [pString(name), pString(type), pString(label), pString(flags)]
   for (const value of values) {
-    props.push(typeof value === 'number' && type === 'int' ? pInt(value) : pDouble(value))
+    if (typeof value === 'string') props.push(pString(value))
+    else props.push(typeof value === 'number' && (type === 'int' || type === 'enum' || type === 'bool') ? pInt(value) : pDouble(value))
   }
   return node('P', props)
+}
+
+function prop70Text (name, type, label, value, flags = '') {
+  return node('P', [pString(name), pString(type), pString(label), pString(flags), pString(value)])
 }
 
 function encodeProp (prop) {
@@ -100,7 +105,7 @@ function nodeSize (item, isLast) {
       size += nodeSize(item.children[i], i === item.children.length - 1)
     }
     size += 13
-  } else if (!item.props.length && !isLast) {
+  } else if (!item.props.length) {
     size += 13
   }
   item._encoded = encoded
@@ -128,19 +133,67 @@ function writeNode (item, target, offset, isLast) {
       cursor = writeNode(item.children[i], target, cursor, i === item.children.length - 1)
     }
     cursor += 13
-  } else if (!item.props.length && !isLast) {
+  } else if (!item.props.length) {
     cursor += 13
   }
   if (cursor !== end) throw new Error('Herosaver: FBX node size mismatch for ' + item.name)
   return end
 }
 
+function templateNode (type, templateName, properties) {
+  return node('ObjectType', [pString(type)], [
+    node('Count', [pInt(1)]),
+    node('PropertyTemplate', [pString(templateName)], [
+      node('Properties70', [], properties)
+    ])
+  ])
+}
+
 function definitionNodes (objects) {
-  const counts = {}
+  const counts = { GlobalSettings: 1 }
   for (const object of objects) counts[object.name] = (counts[object.name] || 0) + 1
-  const children = [node('Version', [pInt(100)]), node('Count', [pInt(objects.length)])]
+  let total = 0
+  for (const type of Object.keys(counts)) total += counts[type]
+  const children = [
+    node('Version', [pInt(100)]),
+    node('Count', [pInt(total)]),
+    node('ObjectType', [pString('GlobalSettings')], [node('Count', [pInt(1)])])
+  ]
+  const templates = {
+    Model: ['FbxNode', [
+      prop70('Lcl Translation', 'Lcl Translation', '', [0, 0, 0], 'A'),
+      prop70('Lcl Rotation', 'Lcl Rotation', '', [0, 0, 0], 'A'),
+      prop70('Lcl Scaling', 'Lcl Scaling', '', [1, 1, 1], 'A'),
+      prop70('DefaultAttributeIndex', 'int', 'Integer', [0])
+    ]],
+    Geometry: ['FbxMesh', [
+      prop70('Color', 'ColorRGB', 'Color', [0.8, 0.8, 0.8])
+    ]],
+    Material: ['FbxSurfacePhong', [
+      prop70('DiffuseColor', 'Color', '', [0.8, 0.8, 0.8], 'A'),
+      prop70('DiffuseFactor', 'Number', '', [1], 'A'),
+      prop70('SpecularColor', 'Color', '', [0.2, 0.2, 0.2], 'A'),
+      prop70('Shininess', 'Number', '', [20], 'A'),
+      prop70('Opacity', 'Number', '', [1], 'A')
+    ]],
+    Texture: ['FbxFileTexture', [
+      prop70Text('UVSet', 'KString', '', 'UVMap'),
+      prop70('UseMaterial', 'bool', '', [1])
+    ]],
+    Video: ['FbxVideo', [
+      prop70Text('Path', 'KString', 'XRefUrl', '')
+    ]]
+  }
   for (const type of Object.keys(counts)) {
-    children.push(node('ObjectType', [pString(type)], [node('Count', [pInt(counts[type])])]))
+    if (type === 'GlobalSettings') continue
+    const template = templates[type]
+    if (template) {
+      const objectType = templateNode(type, template[0], template[1])
+      objectType.children[0].props[0] = pInt(counts[type])
+      children.push(objectType)
+    } else {
+      children.push(node('ObjectType', [pString(type)], [node('Count', [pInt(counts[type])])]))
+    }
   }
   return children
 }
@@ -232,9 +285,10 @@ function modelNode (id, name) {
   return node('Model', [pLong(id), pString(objectName(name, 'Model')), pString('Mesh')], [
     node('Version', [pInt(232)]),
     node('Properties70', [], [
-      prop70('Lcl Translation', 'Lcl Translation', '', [0, 0, 0]),
-      prop70('Lcl Rotation', 'Lcl Rotation', '', [0, 0, 0]),
-      prop70('Lcl Scaling', 'Lcl Scaling', '', [1, 1, 1])
+      prop70('Lcl Translation', 'Lcl Translation', '', [0, 0, 0], 'A'),
+      prop70('Lcl Rotation', 'Lcl Rotation', '', [0, 0, 0], 'A'),
+      prop70('Lcl Scaling', 'Lcl Scaling', '', [1, 1, 1], 'A'),
+      prop70('DefaultAttributeIndex', 'int', 'Integer', [0])
     ]),
     node('Shading', [pBool(true)]),
     node('Culling', [pString('CullingOff')])
@@ -247,8 +301,12 @@ function materialNode (id, name, color) {
     node('ShadingModel', [pString('phong')]),
     node('MultiLayer', [pInt(0)]),
     node('Properties70', [], [
-      prop70('DiffuseColor', 'Color', '', [color.r, color.g, color.b]),
-      prop70('DiffuseFactor', 'Number', '', [1])
+      prop70('DiffuseColor', 'Color', '', [color.r, color.g, color.b], 'A'),
+      prop70('DiffuseFactor', 'Number', '', [1], 'A'),
+      prop70('Diffuse', 'Number', '', [1], 'A'),
+      prop70('SpecularColor', 'Color', '', [0.2, 0.2, 0.2], 'A'),
+      prop70('Shininess', 'Number', '', [20], 'A'),
+      prop70('Opacity', 'Number', '', [1], 'A')
     ])
   ])
 }
@@ -341,31 +399,67 @@ export function exportFbx (root, name = 'Hero') {
     node('FBXHeaderExtension', [], [
       node('FBXHeaderVersion', [pInt(1003)]),
       node('FBXVersion', [pInt(VERSION)]),
-      node('CreationTime', [pString('1970-01-01 10:00:00:000')]),
+      node('EncryptionType', [pInt(0)]),
+      node('CreationTimeStamp', [], [
+        node('Version', [pInt(1000)]),
+        node('Year', [pInt(1970)]),
+        node('Month', [pInt(1)]),
+        node('Day', [pInt(1)]),
+        node('Hour', [pInt(10)]),
+        node('Minute', [pInt(0)]),
+        node('Second', [pInt(0)]),
+        node('Millisecond', [pInt(0)])
+      ]),
       node('Creator', [pString('Herosaver')]),
-      node('FileId', [pRaw(FILE_ID)])
+      node('SceneInfo', [pString(objectName('SceneInfo', 'SceneInfo')), pString('UserData')], [
+        node('Type', [pString('UserData')]),
+        node('Version', [pInt(100)]),
+        node('MetaData', [], [
+          node('Version', [pInt(100)]),
+          node('Title', [pString('')]),
+          node('Subject', [pString('')]),
+          node('Author', [pString('')]),
+          node('Keywords', [pString('')]),
+          node('Revision', [pString('')]),
+          node('Comment', [pString('')])
+        ])
+      ])
     ]),
+    node('FileId', [pRaw(FILE_ID)]),
+    node('CreationTime', [pString('1970-01-01 10:00:00:000')]),
+    node('Creator', [pString('Herosaver')]),
     node('GlobalSettings', [], [
       node('Version', [pInt(1000)]),
       node('Properties70', [], [
+        prop70('OriginalUpAxis', 'int', 'Integer', [1]),
+        prop70('OriginalUpAxisSign', 'int', 'Integer', [1]),
+        prop70('OriginalUnitScaleFactor', 'double', 'Number', [1]),
+        prop70('CoordAxis', 'int', 'Integer', [0]),
+        prop70('CoordAxisSign', 'int', 'Integer', [1]),
         prop70('UpAxis', 'int', 'Integer', [1]),
         prop70('UpAxisSign', 'int', 'Integer', [1]),
         prop70('FrontAxis', 'int', 'Integer', [2]),
         prop70('FrontAxisSign', 'int', 'Integer', [1]),
-        prop70('CoordAxis', 'int', 'Integer', [0]),
-        prop70('CoordAxisSign', 'int', 'Integer', [1]),
         prop70('UnitScaleFactor', 'double', 'Number', [1])
       ])
     ]),
     node('Documents', [], [
       node('Count', [pInt(1)]),
       node('Document', [pLong(1), pString(objectName(safeName, 'Document')), pString('Scene')], [
+        node('Properties70', [], [
+          node('P', [pString('SourceObject'), pString('object'), pString(''), pString('')]),
+          prop70Text('ActiveAnimStackName', 'KString', '', '')
+        ]),
         node('RootNode', [pLong(0)])
       ])
     ]),
+    node('References', []),
     node('Definitions', [], definitionNodes(objects)),
     node('Objects', [], objects),
-    node('Connections', [], connections)
+    node('Connections', [], connections),
+    node('Takes', [], [
+      node('Current', [pString('')])
+    ])
   ]
 
   let body = 0
@@ -374,10 +468,9 @@ export function exportFbx (root, name = 'Hero') {
 
   const header = 27
   const footerStart = header + body
-  const afterId = footerStart + 16 + 4
-  let pad = ((afterId + 15) & ~15) - afterId
-  if (pad === 0) pad = 16
-  const total = afterId + pad + 4 + 120 + 16
+  const afterId = footerStart + 16
+  const pad = (16 - (afterId % 16)) % 16
+  const total = afterId + pad + 4 + 4 + 120 + 16
   const out = new Uint8Array(total)
   out.set(HEAD_MAGIC, 0)
   new DataView(out.buffer).setUint32(23, VERSION, true)
@@ -386,7 +479,7 @@ export function exportFbx (root, name = 'Hero') {
   for (let i = 0; i < top.length; i++) cursor = writeNode(top[i], out, cursor, i === top.length - 1)
   cursor += 13
   out.set(FOOT_ID, cursor)
-  cursor += 16 + 4 + pad
+  cursor += 16 + pad + 4
   new DataView(out.buffer).setUint32(cursor, VERSION, true)
   cursor += 4 + 120
   out.set(FOOT_MAGIC, cursor)
