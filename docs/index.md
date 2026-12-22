@@ -41,9 +41,14 @@ Open the character page, click the bookmark, and the browser downloads the file.
 2. Open the JavaScript console (F12), then click Console.
 3. Paste the following, with `COMMIT` replaced.
 
+Loading the script adds a floating **Herosaver** button in the bottom-right corner. Click it to export GLB, rigged GLB, Mixamo FBX, FBX, STL, OBJ, glTF, rigged glTF, or JSON. The console commands below still work.
+
 ```js
 const HEROSAVER_URL = 'https://raw.githubusercontent.com/pivottgodias/Herosaver/COMMIT/dist/herosaver.js'
 const g = () => fetch(HEROSAVER_URL).then(r => r.text()).then(eval)
+
+// Load the script and use the floating Herosaver button
+g()
 
 // STL, OBJ, binary glTF, and JSON glTF
 g().then(() => saveStl())

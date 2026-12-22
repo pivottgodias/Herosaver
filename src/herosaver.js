@@ -6,6 +6,7 @@ import { logTextureCapture, materialFromHost, resetTextureCache } from './textur
 import { buildMixamoGroup, buildRiggedGroup } from './rigged.js'
 import { exportFbx } from './fbx.js'
 import { saveBlob } from './download.js'
+import './ui.js'
 
 function characterGroup (subdivisions, materials, yUp) {
   const character = getCharacter()

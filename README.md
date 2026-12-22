@@ -4,11 +4,13 @@ Methodology to save a character configuration, STL, OBJ, and glTF/GLB from websi
 
 Please **always** think about the **developers** of such websites and try to **support them whenever possible**. Without them, there would be no such tools.
 
-This is based on some ideas from [TeaWithLucas](https://github.com/TeaWithLucas), with a focus on making the UI lighter and the code simpler. The page UI was removed in favor of a bookmarklet.
+This is based on some ideas from [TeaWithLucas](https://github.com/TeaWithLucas), with a focus on making the UI lighter and the code simpler. Loading `dist/herosaver.js` adds a small floating **Herosaver** button on the character page. The console commands still work as before.
 
 ## Usage
 
 Learn more about how to use this [here](docs/index.md).
+
+After the script loads, click **Herosaver** in the bottom-right corner to open the export menu. Pick a format, an optional subdivision level (`0`–`3`), and an optional file name for FBX and Mixamo.
 
 `saveStl`, `saveObj`, `saveGlb`, `saveGltf`, and `saveFbx` bake the current `window.CK.character` mesh (pose, skinning, and morph targets) and download a file. Pass an optional Loop subdivision level, from 1 to 3, when you want extra smoothing. `saveGlb`, `saveGltf`, and `saveFbx` also embed the character textures. `saveFbx` takes an optional file name. `saveMixamo` (alias `savemixamo`) writes an unrigged rest-pose FBX in centimeters for Mixamo Auto-Rigger. `saveJson` downloads the viewer's own configuration JSON.
 

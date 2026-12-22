@@ -16,6 +16,8 @@ describe('browser bundle', () => {
     expect(source).toContain('saveFbx')
     expect(source).toContain('saveMixamo')
     expect(source).toContain('savemixamo')
+    expect(source).toContain('herosaverUI')
+    expect(source).toContain('herosaver-ui-host')
     expect(source).not.toMatch(/sourceMappingURL/)
     expect(source.length).toBeGreaterThan(10000)
   })
